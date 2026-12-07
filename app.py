@@ -1,7 +1,6 @@
 import io
 import os
 import re
-import uuid
 import warnings
 
 import numpy as np
@@ -17,13 +16,23 @@ warnings.filterwarnings("ignore")
 
 app = Flask(__name__)
 
-# Upload limit and in-memory result cap, so a public demo cannot be used to
-# exhaust memory. Result sets are kept only for a short while (see OUTPUT_STORE
-# handling in run()) and are never written to disk.
-MAX_UPLOAD_MB = 5
+# Upload limit for the public demo. Nothing is stored on the server: each run
+# returns its three CSV outputs in the response and the browser builds the
+# downloads from them. That keeps the app working on serverless hosts such as
+# Vercel, where one request may be handled by a different instance than the next.
+# The default (2 MB) keeps the response, which carries all three CSVs, well under
+# Vercel's 4.5 MB request/response body limit. Raise it with the MAX_UPLOAD_MB
+# environment variable on a host without that limit (e.g. Render).
+try:
+    MAX_UPLOAD_MB = max(1, int(os.environ.get("MAX_UPLOAD_MB", "2")))
+except ValueError:
+    MAX_UPLOAD_MB = 2
 app.config["MAX_CONTENT_LENGTH"] = MAX_UPLOAD_MB * 1024 * 1024
-MAX_STORED_RESULTS = 20
-OUTPUT_STORE: dict = {}
+# The three CSV outputs together must stay under Vercel's 4.5 MB response limit.
+MAX_RESPONSE_BYTES = 3_500_000
+
+# Where the header icon links to. Override with the CONTACT_URL environment variable.
+DEFAULT_CONTACT_URL = "https://www.linkedin.com/in/mohammed-moshood-muse-ariyoh-30751923a/"
 
 DEFAULT_CONTAMINATION = 0.05
 
@@ -201,7 +210,12 @@ def impute_datetime(df: pd.DataFrame, log) -> tuple:
         # Write back as ISO strings so the column stays as text (consistent
         # with how the rest of the pipeline treats non-numeric columns)
         newly_filled = was_null & filled.notna()
-        df.loc[newly_filled, col] = filled[newly_filled].dt.strftime("%Y-%m-%d %H:%M:%S")
+        # Match the column's own style: only write a time of day if the
+        # existing values carry one, otherwise keep plain dates.
+        known = parsed.dropna()
+        has_time = bool((known != known.dt.normalize()).any()) if len(known) else False
+        fmt = "%Y-%m-%d %H:%M:%S" if has_time else "%Y-%m-%d"
+        df.loc[newly_filled, col] = filled[newly_filled].dt.strftime(fmt)
         imputed_flag |= newly_filled
 
         total_filled = missing_before - int(df[col].isnull().sum())
@@ -400,6 +414,10 @@ def deduplicate(df: pd.DataFrame, log, value_cols: list = None) -> tuple:
     str_cols = [c for c in _text_columns(df) if not c.endswith("_original")]
     key_col = None
     for c in str_cols:
+        # A date is not an identifying title: many different records share the
+        # same day, so using it as the key flags unrelated rows as near-duplicates.
+        if _looks_like_dates(df[c]):
+            continue
         if df[c].nunique() / max(len(df), 1) > 0.5:
             key_col = c
             break
@@ -1103,7 +1121,7 @@ def index():
     return render_template(
         "index.html",
         max_upload_mb=MAX_UPLOAD_MB,
-        contact_url=os.environ.get("CONTACT_URL", "").strip(),
+        contact_url=os.environ.get("CONTACT_URL", DEFAULT_CONTACT_URL).strip(),
     )
 
 @app.route("/run", methods=["POST"])
@@ -1133,10 +1151,18 @@ def run():
         import traceback
         return jsonify({"error": f"Pipeline error: {e}", "trace": traceback.format_exc()}), 500
 
-    token = str(uuid.uuid4())[:8]
-    OUTPUT_STORE[token] = {"clean": clean_df, "anomaly": anomaly_df, "errors": error_df}
-    while len(OUTPUT_STORE) > MAX_STORED_RESULTS:
-        OUTPUT_STORE.pop(next(iter(OUTPUT_STORE)))
+    # Nothing is stored server-side: the three outputs travel back in this
+    # response and the browser turns them into downloads.
+    files = {
+        "clean":   clean_df.to_csv(index=False),
+        "anomaly": anomaly_df.to_csv(index=False),
+        "errors":  error_df.to_csv(index=False),
+    }
+    if sum(len(v.encode("utf-8")) for v in files.values()) > MAX_RESPONSE_BYTES:
+        return jsonify({
+            "error": "The cleaned outputs are too large to return from this demo. "
+                     "Try a smaller file (fewer rows or columns)."
+        }), 413
 
     preview_cols = [c for c in clean_df.columns if not c.endswith("_original")][:7]
     preview = (
@@ -1147,32 +1173,11 @@ def run():
     )
 
     return jsonify({
-        "token":   token,
         "logs":    logs,
         "summary": summary,
         "preview": {"cols": preview_cols, "rows": preview},
+        "files":   files,
     })
-
-@app.route("/download/<token>/<which>")
-def download(token, which):
-    if token not in OUTPUT_STORE:
-        return "Session expired", 404
-    name_map = {
-        "clean":   "cleaned_dataset.csv",
-        "anomaly": "anomaly_report.csv",
-        "errors":  "uncorrectable_errors.csv",
-    }
-    if which not in OUTPUT_STORE[token]:
-        return "Unknown file", 404
-    buf = io.StringIO()
-    OUTPUT_STORE[token][which].to_csv(buf, index=False)
-    buf.seek(0)
-    return send_file(
-        io.BytesIO(buf.getvalue().encode()),
-        mimetype="text/csv",
-        as_attachment=True,
-        download_name=name_map[which],
-    )
 
 if __name__ == "__main__":
     app.run(debug=True, port=5000)

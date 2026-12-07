@@ -22,6 +22,7 @@ body {
   margin-bottom: 2.5rem;
   padding-bottom: 1.25rem;
   border-bottom: 1px solid #d5d4cf;
+  display: flex; align-items: flex-start; justify-content: space-between; gap: 1rem;
 }
 .topbar h1 { font-size: 18px; font-weight: 500; letter-spacing: -0.2px; }
 .topbar p  { font-size: 13px; color: #999; margin-top: 4px; }
@@ -247,8 +248,13 @@ tr.anom td { background: #fffbf2; color: #9a6500; }
 .change.warn { border-left-color: #d4aa5a; }
 .change .sub { display: block; color: #999; font-size: 11px; margin-top: 2px; }
 
-.contact { font-size: 12px; color: #888; text-align: center; margin-top: 1.6rem; }
-.contact a { color: #1a1a1a; }
+.icon-link {
+  flex-shrink: 0; display: inline-flex; align-items: center; justify-content: center;
+  width: 34px; height: 34px; border: 1px solid #d5d4cf; border-radius: 6px;
+  color: #1a1a1a; background: #fff; transition: background .15s, border-color .15s;
+}
+.icon-link:hover { background: #f2f1ed; border-color: #1a1a1a; }
+.icon-link:focus-visible { outline: 2px solid #1a1a1a; outline-offset: 2px; }
 
 @media (max-width: 560px) {
   body { padding: 1.5rem 1rem; }
@@ -265,8 +271,21 @@ tr.anom td { background: #fffbf2; color: #9a6500; }
 <div class="shell">
 
   <div class="topbar">
-    <h1>Automated Data Cleaning &amp; Anomaly Detection</h1>
-    <p>Isolation Forest &nbsp;&middot;&nbsp; Random Forest Imputation &nbsp;&middot;&nbsp; Python</p>
+    <div class="topbar-text">
+      <h1>Automated Data Cleaning &amp; Anomaly Detection</h1>
+      <p>Isolation Forest &nbsp;&middot;&nbsp; Random Forest Imputation &nbsp;&middot;&nbsp; Python</p>
+    </div>
+    {% if contact_url %}
+    <a class="icon-link" href="{{ contact_url }}" target="_blank" rel="noopener noreferrer"
+       aria-label="Contact the author on LinkedIn" title="Contact the author on LinkedIn">
+      <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false">
+        <rect x="1.5" y="1.5" width="21" height="21" rx="4" fill="none" stroke="currentColor" stroke-width="1.6"/>
+        <circle cx="7.4" cy="7.6" r="1.5" fill="currentColor"/>
+        <rect x="6.1" y="10" width="2.6" height="8" fill="currentColor"/>
+        <path d="M11 10h2.5v1.2c.5-.9 1.5-1.4 2.7-1.4 2.2 0 3 1.4 3 3.6V18h-2.6v-4.2c0-1-.3-1.7-1.3-1.7s-1.7.7-1.7 1.8V18H11z" fill="currentColor"/>
+      </svg>
+    </a>
+    {% endif %}
   </div>
 
   <!-- Intro -->
@@ -292,9 +311,9 @@ tr.anom td { background: #fffbf2; color: #9a6500; }
       <span>Structured tabular data &nbsp;·&nbsp; .csv format &nbsp;·&nbsp; up to {{ max_upload_mb }} MB</span>
     </div>
     <p class="privacy">
-      Your file is processed in server memory and the app does not write it to disk. Results are
-      held only temporarily and may disappear at any time, so download what you need straight away.
-      Please do not upload data you are not allowed to share.
+      Your file is processed in server memory and the app does not write it to disk or keep it
+      afterwards. The results live only in your browser tab, so download what you need before you
+      close or refresh the page. Please do not upload data you are not allowed to share.
     </p>
     <input type="file" id="file-input" accept=".csv">
     <div id="file-tag" style="display:none" class="file-tag">
@@ -364,13 +383,9 @@ tr.anom td { background: #fffbf2; color: #9a6500; }
     </div>
   </div>
 
-  {% if contact_url %}
-  <p class="contact">Need this run on your own data, or a custom dashboard on top of it? <a href="{{ contact_url }}">Get in touch</a>.</p>
-  {% endif %}
-
 </div>
 <script>
-let currentToken = null;
+let blobUrls = [];
 
 document.getElementById('file-input').addEventListener('change', e => {
   if (e.target.files[0]) handleFile(e.target.files[0]);
@@ -519,7 +534,6 @@ async function runPipeline() {
   }
 
   setStep(4);
-  currentToken = data.token;
   const s = data.summary;
 
   const metricItems = [
@@ -556,11 +570,21 @@ async function runPipeline() {
       ).join('')}</tbody>
     </table>`;
 
-  const base = `/download/${currentToken}`;
-  const links = { 'dl-clean': 'clean', 'dl-anom': 'anomaly', 'dl-err': 'errors' };
-  for (const [id, which] of Object.entries(links)) {
+  // Downloads are built in the browser from the CSV text the server returned,
+  // so nothing has to be kept on the server between requests.
+  blobUrls.forEach(u => URL.revokeObjectURL(u));
+  blobUrls = [];
+  const links = {
+    'dl-clean': ['clean',   'cleaned_dataset.csv'],
+    'dl-anom':  ['anomaly', 'anomaly_report.csv'],
+    'dl-err':   ['errors',  'uncorrectable_errors.csv'],
+  };
+  for (const [id, [which, filename]] of Object.entries(links)) {
     const el = document.getElementById(id);
-    el.href = `${base}/${which}`;
+    const url = URL.createObjectURL(new Blob([data.files[which]], { type: 'text/csv;charset=utf-8' }));
+    blobUrls.push(url);
+    el.href = url;
+    el.setAttribute('download', filename);
     el.classList.remove('off');
   }
 
