@@ -3,3 +3,6 @@ numpy
 pandas
 scikit-learn
 gunicorn
+psycopg[binary]>=3.2
+PyJWT[crypto]>=2.8
+requests>=2.31

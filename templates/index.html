@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Automated Data Cleaning & Anomaly Detection</title>
 <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
-<style>
+<style nonce="{{ csp_nonce }}">
 *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
 
 body {
@@ -248,6 +248,48 @@ tr.anom td { background: #fffbf2; color: #9a6500; }
 .change.warn { border-left-color: #d4aa5a; }
 .change .sub { display: block; color: #999; font-size: 11px; margin-top: 2px; }
 
+[hidden] { display: none !important; }
+
+/* Account */
+.account .acct-line { font-size: 13px; color: #555; margin-bottom: .7rem; line-height: 1.6; }
+.account .acct-note { font-size: 11px; color: #999; line-height: 1.6; margin-top: .6rem; }
+.account .acct-note.err { color: #b3261e; }
+.acct-row { display: flex; align-items: center; justify-content: space-between; gap: 1rem; flex-wrap: wrap; }
+.acct-email { font-size: 13px; color: #1a1a1a; word-break: break-all; }
+.acct-credits {
+  display: inline-block; margin-left: 8px; padding: 2px 8px; border-radius: 10px;
+  background: #f2f1ed; font-family: 'IBM Plex Mono', monospace; font-size: 11px; color: #555;
+}
+.acct-credits.empty { background: #fbeceb; color: #b3261e; }
+.acct-actions { display: flex; gap: 1rem; }
+.g-btn {
+  padding: 9px 16px; background: #1a1a1a; color: #fff; border: 1px solid #1a1a1a; border-radius: 4px;
+  font-family: 'IBM Plex Sans', sans-serif; font-size: 13px; font-weight: 500; cursor: pointer;
+}
+.g-btn:hover:not(:disabled) { background: #333; }
+.g-btn:disabled { opacity: .5; cursor: not-allowed; }
+.link-btn {
+  background: none; border: none; padding: 0; color: #1a1a1a; text-decoration: underline;
+  font-family: 'IBM Plex Sans', sans-serif; font-size: 12px; cursor: pointer;
+}
+.buy { margin-top: 1rem; padding-top: 1rem; border-top: 1px solid #ecebe6; }
+.cur-row { display: flex; gap: .4rem; margin-bottom: .8rem; }
+.cur-btn {
+  padding: 4px 12px; border: 1px solid #d5d4cf; border-radius: 12px; background: #fff; color: #555;
+  font-family: 'IBM Plex Mono', monospace; font-size: 11px; cursor: pointer;
+}
+.cur-btn.on { background: #1a1a1a; border-color: #1a1a1a; color: #fff; }
+.packs { display: grid; grid-template-columns: repeat(3, 1fr); gap: .6rem; }
+.pack {
+  padding: .8rem; border: 1px solid #d5d4cf; border-radius: 4px; background: #fff; cursor: pointer;
+  font-family: 'IBM Plex Sans', sans-serif; text-align: left; transition: border-color .15s;
+}
+.pack:hover:not(:disabled) { border-color: #1a1a1a; }
+.pack:disabled { opacity: .5; cursor: wait; }
+.pack b { display: block; font-size: 14px; font-weight: 500; color: #1a1a1a; }
+.pack span { display: block; margin-top: 2px; font-family: 'IBM Plex Mono', monospace; font-size: 12px; color: #555; }
+@media (max-width: 560px) { .packs { grid-template-columns: 1fr; } }
+
 .icon-link {
   flex-shrink: 0; display: inline-flex; align-items: center; justify-content: center;
   width: 34px; height: 34px; border: 1px solid #d5d4cf; border-radius: 6px;
@@ -267,7 +309,7 @@ tr.anom td { background: #fffbf2; color: #9a6500; }
 }
 </style>
 </head>
-<body>
+<body data-supabase-url="{{ supabase_url }}" data-supabase-key="{{ supabase_anon_key }}">
 <div class="shell">
 
   <div class="topbar">
@@ -288,6 +330,31 @@ tr.anom td { background: #fffbf2; color: #9a6500; }
     {% endif %}
   </div>
 
+  <!-- Account -->
+  <div class="card account" id="account-card">
+    <div id="signed-out">
+      <p class="acct-line">Sign in to run the tool. Your first file is free.</p>
+      <button class="g-btn" id="signin-btn" type="button">Continue with Google</button>
+      <p class="acct-note" id="auth-note"></p>
+    </div>
+    <div id="signed-in" hidden>
+      <div class="acct-row">
+        <div><span class="acct-email" id="acct-email"></span><span class="acct-credits" id="acct-credits"></span></div>
+        <div class="acct-actions">
+          <button class="link-btn" id="buy-toggle" type="button">Buy runs</button>
+          <button class="link-btn" id="signout-btn" type="button">Sign out</button>
+        </div>
+      </div>
+      <p class="acct-note" id="acct-note"></p>
+      <div class="buy" id="buy-panel" hidden>
+        <div class="cur-row" id="cur-row"></div>
+        <div class="packs" id="packs"></div>
+        <p class="acct-note">Secure checkout by Paystack: cards from any country, plus bank transfer in Nigeria.
+          One run cleans one file. A run that fails is not charged.</p>
+      </div>
+    </div>
+  </div>
+
   <!-- Intro -->
   <div class="card intro">
     <p class="lead">Turn a messy CSV into an analysis-ready dataset in one click.</p>
@@ -298,22 +365,23 @@ tr.anom td { background: #fffbf2; color: #9a6500; }
       issues to review, plus a plain summary of what changed.
     </p>
     <p class="for">Useful for analysts, researchers and small teams who need clean data before building reports or dashboards.</p>
-    <button class="sample-btn" id="sample-btn" type="button" onclick="loadSample()">Try it with sample data</button>
+    <button class="sample-btn" id="sample-btn" type="button">Try it with sample data</button>
     <span class="sample-note" id="sample-note">No file handy? This loads a made-up orders table with duplicates, gaps and outliers added on purpose.</span>
   </div>
 
   <!-- Step 1: Upload -->
   <div class="card">
     <div class="section-label">1 &nbsp; Upload dataset</div>
-    <div class="drop-zone" id="drop-zone" onclick="document.getElementById('file-input').click()">
+    <div class="drop-zone" id="drop-zone">
       <div class="icon">&#8686;</div>
       <p>Drop your CSV file here, or click to browse</p>
       <span>Structured tabular data &nbsp;·&nbsp; .csv format &nbsp;·&nbsp; up to {{ max_upload_mb }} MB</span>
     </div>
     <p class="privacy">
       Your file is processed in server memory and the app does not write it to disk or keep it
-      afterwards. The results live only in your browser tab, so download what you need before you
-      close or refresh the page. Please do not upload data you are not allowed to share.
+      afterwards; the results live only in your browser tab, so download what you need before you
+      close or refresh the page. We store your email address (from Google sign-in), how many runs
+      you have left and your payment records. Please do not upload data you are not allowed to share.
     </p>
     <input type="file" id="file-input" accept=".csv">
     <div id="file-tag" style="display:none" class="file-tag">
@@ -352,7 +420,7 @@ tr.anom td { background: #fffbf2; color: #9a6500; }
       <div class="step-line"></div>
       <div class="step" id="s4"><div class="dot">4</div><span>Done</span></div>
     </div>
-    <button class="run-btn" id="run-btn" disabled onclick="runPipeline()">
+    <button class="run-btn" id="run-btn" disabled>
       Run pipeline
     </button>
   </div>
@@ -384,7 +452,8 @@ tr.anom td { background: #fffbf2; color: #9a6500; }
   </div>
 
 </div>
-<script>
+<script src="/vendor/supabase.js"></script>
+<script nonce="{{ csp_nonce }}">
 let blobUrls = [];
 
 document.getElementById('file-input').addEventListener('change', e => {
@@ -507,23 +576,34 @@ async function runPipeline() {
   document.getElementById('results').style.display = 'none';
   setStep(1);
 
+  if (!session) {
+    logLine('Please sign in with Google first. Your first file is free.', 'err');
+    btn.disabled = false; btn.textContent = 'Run pipeline'; setStep(0);
+    document.getElementById('account-card').scrollIntoView({ behavior: 'smooth', block: 'center' });
+    return;
+  }
+
   const form = new FormData();
   form.append('file',      fileInput.files[0]);
   form.append('label_col', document.getElementById('cfg-label').value.trim());
 
-  let data;
+  let data, status = 0;
   try {
-    const res = await fetch('/run', { method: 'POST', body: form });
-    data = await res.json();
+    const out = await api('/run', { method: 'POST', body: form });
+    data = out.j || { error: 'Unexpected response from the server.' };
+    status = out.res.status;
   } catch (e) {
-    logLine('Request failed: ' + e.message, 'err');
+    logLine('Request failed. Please check your connection and try again.', 'err');
     btn.disabled = false; btn.textContent = 'Run pipeline'; return;
   }
 
   if (data.error) {
     logLine('Error: ' + data.error, 'err');
+    if (status === 401) { await doSignOut(); }
+    if (status === 402) { setCredits(0); openBuy(); }
     btn.disabled = false; btn.textContent = 'Run pipeline'; return;
   }
+  if (typeof data.credits_left === 'number') setCredits(data.credits_left);
 
   for (const {msg, level} of data.logs) {
     logLine(msg, level);
@@ -591,6 +671,181 @@ async function runPipeline() {
   document.getElementById('results').style.display = 'block';
   btn.disabled = false; btn.textContent = 'Run pipeline';
 }
+
+/* ------------------------------------------------------------------ account --- */
+const $ = id => document.getElementById(id);
+const SB_URL = document.body.dataset.supabaseUrl;
+const SB_KEY = document.body.dataset.supabaseKey;
+let sb = null, session = null, packsData = null, currency = null, credits = null;
+
+async function api(path, opts = {}) {
+  const headers = { ...(opts.headers || {}) };
+  if (sb) {
+    const { data } = await sb.auth.getSession();      // refreshes an expiring token for us
+    if (data.session) headers.Authorization = 'Bearer ' + data.session.access_token;
+  }
+  const res = await fetch(path, { ...opts, headers });
+  let j = null;
+  try { j = await res.json(); } catch (_) { /* non-JSON response */ }
+  return { res, j };
+}
+
+async function doSignOut() {
+  try { if (sb) await sb.auth.signOut(); } catch (_) { /* fall through: clear locally anyway */ }
+  // Make sure this browser forgets the session even if the server-side logout failed.
+  try {
+    Object.keys(localStorage).filter(k => k.startsWith('sb-') && k.endsWith('-auth-token'))
+      .forEach(k => localStorage.removeItem(k));
+  } catch (_) { /* storage unavailable */ }
+  session = null;
+  renderAccount();
+}
+
+function setCredits(n) {
+  credits = n;
+  const el = $('acct-credits');
+  el.textContent = n === 1 ? '1 run left' : n + ' runs left';
+  el.classList.toggle('empty', n === 0);
+}
+
+function openBuy() {
+  $('buy-panel').hidden = false;
+  loadPacks();
+}
+
+function renderAccount() {
+  const on = !!session;
+  $('signed-out').hidden = on;
+  $('signed-in').hidden = !on;
+  if (on) {
+    $('acct-email').textContent = session.user.email || '';
+    refreshMe();
+  } else {
+    $('buy-panel').hidden = true;
+  }
+}
+
+async function refreshMe() {
+  const { res, j } = await api('/api/me');
+  if (res.status === 401) { await doSignOut(); $('auth-note').textContent = (j && j.error) || ''; return; }
+  if (!res.ok) { $('acct-note').textContent = (j && j.error) || 'Could not load your account.'; return; }
+  setCredits(j.credits);
+  if (j.trial_denied) {
+    $('acct-note').textContent = 'The free trial is not available from this network. Buy a pack to continue.';
+    openBuy();
+  } else if (j.credits === 0) {
+    $('acct-note').textContent = 'You have no runs left. Buy a pack to continue.';
+    openBuy();
+  } else if (!$('acct-note').dataset.keep) {
+    $('acct-note').textContent = '';
+  }
+}
+
+async function loadPacks() {
+  if (packsData) return renderPacks();
+  try {
+    const r = await fetch('/api/packs');
+    packsData = await r.json();
+    const preferNgn = (navigator.language || '').toLowerCase().endsWith('-ng') && packsData.currencies.includes('NGN');
+    currency = preferNgn ? 'NGN' : packsData.currencies[0];
+    renderPacks();
+  } catch (_) {
+    $('acct-note').textContent = 'Could not load prices. Please try again.';
+  }
+}
+
+function renderPacks() {
+  const cur = $('cur-row'); cur.textContent = '';
+  if (packsData.currencies.length > 1) {
+    for (const c of packsData.currencies) {
+      const b = document.createElement('button');
+      b.type = 'button'; b.className = 'cur-btn' + (c === currency ? ' on' : ''); b.textContent = c;
+      b.addEventListener('click', () => { currency = c; renderPacks(); });
+      cur.appendChild(b);
+    }
+  }
+  const box = $('packs'); box.textContent = '';
+  for (const p of packsData.packs) {
+    const b = document.createElement('button');
+    b.type = 'button'; b.className = 'pack';
+    const t = document.createElement('b'); t.textContent = p.label;
+    const pr = document.createElement('span'); pr.textContent = p.prices[currency];
+    b.append(t, pr);
+    b.addEventListener('click', () => buy(p.id, b));
+    box.appendChild(b);
+  }
+}
+
+async function buy(packId, btn) {
+  document.querySelectorAll('.pack').forEach(x => x.disabled = true);
+  const note = $('acct-note'); note.classList.remove('err'); note.textContent = 'Starting secure checkout…';
+  try {
+    const { res, j } = await api('/api/checkout', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ pack: packId, currency }),
+    });
+    if (res.ok && j && typeof j.url === 'string' && j.url.startsWith('https://checkout.paystack.com/')) {
+      window.location.assign(j.url);
+      return;
+    }
+    note.classList.add('err');
+    note.textContent = (j && j.error) || 'Could not start the payment. Please try again.';
+  } catch (_) {
+    note.classList.add('err'); note.textContent = 'Could not start the payment. Please try again.';
+  }
+  document.querySelectorAll('.pack').forEach(x => x.disabled = false);
+}
+
+async function handlePaymentReturn() {
+  // Paystack sends the customer back to "/?reference=...&trxref=...".
+  const ref = new URLSearchParams(window.location.search).get('reference');
+  if (!ref || !/^cr-[0-9a-f]{32}$/.test(ref)) return;
+  history.replaceState(null, '', window.location.pathname);
+  if (!session) return;
+  const note = $('acct-note'); note.dataset.keep = '1';
+  note.textContent = 'Confirming your payment…';
+  const { res, j } = await api('/api/payments/verify?reference=' + encodeURIComponent(ref));
+  if (res.ok && j.status === 'paid') {
+    setCredits(j.credits);
+    note.classList.remove('err'); note.textContent = 'Payment confirmed. You have ' + j.credits + ' run' + (j.credits === 1 ? '' : 's') + ' available.';
+    $('buy-panel').hidden = true;
+  } else if (res.ok) {
+    note.textContent = 'Your payment has not been confirmed yet. Refresh this page in a minute.';
+  } else {
+    note.classList.add('err'); note.textContent = (j && j.error) || 'Could not confirm the payment.';
+  }
+}
+
+function initAuth() {
+  $('sample-btn').addEventListener('click', loadSample);
+  $('drop-zone').addEventListener('click', () => $('file-input').click());
+  $('run-btn').addEventListener('click', runPipeline);
+  $('buy-toggle').addEventListener('click', () => { $('buy-panel').hidden ? openBuy() : ($('buy-panel').hidden = true); });
+  $('signout-btn').addEventListener('click', async () => {
+    await doSignOut();
+    $('results').style.display = 'none';
+  });
+
+  if (!SB_URL || !SB_KEY || !window.supabase) {
+    $('auth-note').textContent = 'Sign-in is not set up on this server yet.';
+    $('signin-btn').disabled = true;
+    return;
+  }
+  sb = window.supabase.createClient(SB_URL, SB_KEY, {
+    auth: { flowType: 'pkce', persistSession: true, autoRefreshToken: true, detectSessionInUrl: true },
+  });
+  $('signin-btn').addEventListener('click', async () => {
+    $('signin-btn').disabled = true;
+    const { error } = await sb.auth.signInWithOAuth({
+      provider: 'google',
+      options: { redirectTo: window.location.origin + '/', queryParams: { prompt: 'select_account' } },
+    });
+    if (error) { $('auth-note').textContent = 'Could not start Google sign-in. Please try again.'; $('signin-btn').disabled = false; }
+  });
+  sb.auth.onAuthStateChange((_event, s) => { session = s; renderAccount(); });
+  sb.auth.getSession().then(({ data }) => { session = data.session; renderAccount(); handlePaymentReturn(); });
+}
+initAuth();
 </script>
 </body>
 </html>

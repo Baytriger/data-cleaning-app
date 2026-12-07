@@ -1,20 +1,33 @@
 import io
+import logging
 import os
 import re
+import uuid
 import warnings
 
 import numpy as np
 import pandas as pd
-from flask import Flask, jsonify, render_template, request, send_file
+from flask import Flask, g, jsonify, render_template, request, send_file
+from werkzeug.exceptions import HTTPException
 from sklearn.ensemble import IsolationForest, RandomForestClassifier, RandomForestRegressor
 from sklearn.metrics import (accuracy_score, f1_score, mean_squared_error,
                              precision_score, r2_score, recall_score)
 from sklearn.model_selection import train_test_split
 from sklearn.preprocessing import LabelEncoder
 
-warnings.filterwarnings("ignore")
+import api as api_module
+import billing
+import store
+from security import cfg, error_response, init_security, login_required
 
-app = Flask(__name__)
+warnings.filterwarnings("ignore")
+log = logging.getLogger("app")
+
+# Static files (the self-hosted Supabase script) live in public/. Vercel serves
+# that folder from its CDN; Flask serves it too so local runs behave the same.
+app = Flask(__name__, static_folder="public", static_url_path="")
+init_security(app)
+app.register_blueprint(api_module.bp)
 
 # Upload limit for the public demo. Nothing is stored on the server: each run
 # returns its three CSV outputs in the response and the browser builds the
@@ -1103,17 +1116,30 @@ def _build_sample_csv() -> str:
 
 @app.errorhandler(413)
 def too_large(_e):
-    return jsonify({"error": f"File is larger than the {MAX_UPLOAD_MB} MB limit for this demo."}), 413
+    return jsonify({"error": f"File is larger than the {MAX_UPLOAD_MB} MB limit."}), 413
+
+
+@app.errorhandler(Exception)
+def unexpected_error(e):
+    """Never show internals (tracebacks, library messages) to visitors."""
+    if isinstance(e, HTTPException):
+        if request.path.startswith(("/api/", "/run")):
+            return error_response(e.code or 500, e.name)
+        return e
+    log.exception("unhandled error")
+    return error_response(500, "Something went wrong. Please try again.")
 
 
 @app.route("/sample.csv")
 def sample_csv():
-    return send_file(
+    resp = send_file(
         io.BytesIO(_build_sample_csv().encode("utf-8")),
         mimetype="text/csv",
         as_attachment=True,
         download_name="sample_messy_orders.csv",
     )
+    resp.headers["Cache-Control"] = "public, max-age=3600"     # identical for everyone; let the CDN absorb it
+    return resp
 
 
 @app.route("/")
@@ -1121,16 +1147,22 @@ def index():
     return render_template(
         "index.html",
         max_upload_mb=MAX_UPLOAD_MB,
+        max_rows=cfg.max_rows,
         contact_url=os.environ.get("CONTACT_URL", DEFAULT_CONTACT_URL).strip(),
+        supabase_url=cfg.supabase_url,
+        supabase_anon_key=cfg.supabase_anon_key,
     )
 
 @app.route("/run", methods=["POST"])
+@login_required
 def run():
+    """Clean one file. Costs one credit, taken before the work starts and given back
+    if the run fails, so a failed or oversized run never costs the customer."""
     if "file" not in request.files:
-        return jsonify({"error": "No file uploaded"}), 400
+        return error_response(400, "No file uploaded.")
 
-    f                = request.files["file"]
-    label_col        = request.form.get("label_col", "").strip() or None
+    f         = request.files["file"]
+    label_col = (request.form.get("label_col", "").strip()[:200]) or None
     try:
         contamination = float(request.form.get("contamination", DEFAULT_CONTAMINATION))
     except (TypeError, ValueError):
@@ -1138,31 +1170,55 @@ def run():
     remove_anomalies = request.form.get("remove_anomalies", "false").lower() == "true"
     contamination = max(0.01, min(0.5, contamination))
 
+    # Cheap checks first, before any credit is touched.
     try:
-        df_raw = pd.read_csv(io.StringIO(f.read().decode("utf-8")))
-    except Exception as e:
-        return jsonify({"error": f"Could not parse CSV: {e}"}), 400
+        text = f.read().decode("utf-8-sig")
+    except UnicodeDecodeError:
+        return error_response(400, "The file must be a UTF-8 encoded CSV.")
+    try:
+        df_raw = pd.read_csv(io.StringIO(text), nrows=cfg.max_rows + 1)
+    except Exception:
+        return error_response(400, "Could not read this file as a CSV.")
+    if df_raw.empty or df_raw.shape[1] < 2:
+        return error_response(400, "The CSV needs a header row, at least one data row and at least two columns.")
+    if len(df_raw) > cfg.max_rows or df_raw.shape[1] > cfg.max_cols:
+        return error_response(413, f"Files are limited to {cfg.max_rows:,} rows and {cfg.max_cols} columns.")
+
+    account_id = g.account["account_id"]
+    run_id = uuid.uuid4()
+    try:
+        left = store.begin_run(account_id, run_id)
+    except Exception:
+        log.exception("could not reserve credit")
+        return error_response(503, "The service is temporarily unavailable. Please try again shortly.")
+    if left < 0:
+        return error_response(402, "You have no runs left. Buy a pack to continue.", code="no_credits")
+
+    def give_back():
+        try:
+            store.refund_run(account_id, run_id)
+        except Exception:
+            log.exception("REFUND FAILED for run %s on account %s", run_id, account_id)
 
     try:
         clean_df, anomaly_df, error_df, logs, summary = run_pipeline(
             df_raw, label_col, contamination, remove_anomalies
         )
-    except Exception as e:
-        import traceback
-        return jsonify({"error": f"Pipeline error: {e}", "trace": traceback.format_exc()}), 500
+        # Nothing is stored server-side: the three outputs travel back in this
+        # response and the browser turns them into downloads.
+        files = {
+            "clean":   clean_df.to_csv(index=False),
+            "anomaly": anomaly_df.to_csv(index=False),
+            "errors":  error_df.to_csv(index=False),
+        }
+    except Exception:
+        log.exception("pipeline failed")
+        give_back()
+        return error_response(500, "The pipeline could not process this file. You have not been charged.")
 
-    # Nothing is stored server-side: the three outputs travel back in this
-    # response and the browser turns them into downloads.
-    files = {
-        "clean":   clean_df.to_csv(index=False),
-        "anomaly": anomaly_df.to_csv(index=False),
-        "errors":  error_df.to_csv(index=False),
-    }
     if sum(len(v.encode("utf-8")) for v in files.values()) > MAX_RESPONSE_BYTES:
-        return jsonify({
-            "error": "The cleaned outputs are too large to return from this demo. "
-                     "Try a smaller file (fewer rows or columns)."
-        }), 413
+        give_back()
+        return error_response(413, "The cleaned outputs are too large to return. Try a smaller file. You have not been charged.")
 
     preview_cols = [c for c in clean_df.columns if not c.endswith("_original")][:7]
     preview = (
@@ -1173,11 +1229,13 @@ def run():
     )
 
     return jsonify({
-        "logs":    logs,
-        "summary": summary,
-        "preview": {"cols": preview_cols, "rows": preview},
-        "files":   files,
+        "logs":         logs,
+        "summary":      summary,
+        "preview":      {"cols": preview_cols, "rows": preview},
+        "files":        files,
+        "credits_left": left,
     })
 
+
 if __name__ == "__main__":
-    app.run(debug=True, port=5000)
+    app.run(debug=os.environ.get("FLASK_DEBUG") == "1", port=5000)
