@@ -1,4 +1,5 @@
 import io
+import os
 import re
 import uuid
 import warnings
@@ -15,6 +16,13 @@ from sklearn.preprocessing import LabelEncoder
 warnings.filterwarnings("ignore")
 
 app = Flask(__name__)
+
+# Upload limit and in-memory result cap, so a public demo cannot be used to
+# exhaust memory. Result sets are kept only for a short while (see OUTPUT_STORE
+# handling in run()) and are never written to disk.
+MAX_UPLOAD_MB = 5
+app.config["MAX_CONTENT_LENGTH"] = MAX_UPLOAD_MB * 1024 * 1024
+MAX_STORED_RESULTS = 20
 OUTPUT_STORE: dict = {}
 
 DEFAULT_CONTAMINATION = 0.05
@@ -995,6 +1003,7 @@ def run_pipeline(
         "near_dup_rows":  cat_d,
         "missing_before": _missing_count(df_snapshot_raw),
         "missing_after":  _missing_count(df),
+        "imputed_rows":   int(imputed_flag.sum()),
         "anomalies":      n_anomalies,
         "errors":         len(error_rows),
         "iso_metrics":    iso_metrics,
@@ -1009,9 +1018,93 @@ def run_pipeline(
 # FLASK ROUTES
 # ---------------------------------------------------------------------------
 
+def _build_sample_csv() -> str:
+    """
+    Build a deliberately messy, SYNTHETIC orders dataset for the demo button.
+
+    It is generated from a fixed seed (identical on every request) and contains
+    no real people or companies. The mess is injected on purpose so a visitor can
+    see each pipeline step do something: missing values, exact duplicates,
+    currency strings, invisible characters and a few extreme outliers.
+    """
+    rng = np.random.default_rng(7)
+    n = 220
+
+    cities = ["Lagos", "Abuja", "Ibadan", "Kano", "Port Harcourt", "Ilorin"]
+    statuses = ["Delivered", "Shipped", "Pending", "Cancelled"]
+    base_price = {
+        "Notebook": 4.5, "Pen Set": 7.0, "Desk Lamp": 24.0,
+        "USB Cable": 6.5, "Backpack": 38.0, "Headphones": 55.0,
+    }
+    products = list(base_price)
+    first = ["Ada", "Tunde", "Zainab", "Chidi", "Amina", "Femi", "Ngozi", "Ibrahim", "Bola", "Sade"]
+    last = ["Okafor", "Bello", "Adeyemi", "Musa", "Eze", "Balogun", "Yusuf", "Nwosu", "Ojo", "Lawal"]
+
+    start = pd.Timestamp("2026-01-01")
+    rows = []
+    for i in range(n):
+        product = products[int(rng.integers(0, len(products)))]
+        qty = int(rng.integers(1, 11))
+        price = base_price[product] * rng.uniform(0.95, 1.05)
+        rows.append({
+            "order_ref": f"ORD-{1001 + i}",
+            "customer": f"{first[int(rng.integers(0, len(first)))]} {last[int(rng.integers(0, len(last)))]}",
+            "city": cities[int(rng.integers(0, len(cities)))],
+            "product": product,
+            "order_date": (start + pd.Timedelta(days=int(rng.integers(0, 150)))).strftime("%Y-%m-%d"),
+            "quantity": qty,
+            "unit_price": price,
+            "discount_pct": int(rng.choice([0, 0, 0, 5, 10, 15])),
+            "status": statuses[int(rng.integers(0, len(statuses)))],
+        })
+    df = pd.DataFrame(rows)
+
+    # 1. A few extreme outliers (data-entry slips) for Isolation Forest to find.
+    for idx, (qty, mult) in zip([17, 90, 160], [(480, 1), (6, 40), (350, 1)]):
+        df.loc[idx, "quantity"] = qty
+        df.loc[idx, "unit_price"] = df.loc[idx, "unit_price"] * mult
+
+    # 2. Prices stored as currency text, e.g. "$1,250.00".
+    df["unit_price"] = df["unit_price"].map(lambda v: f"${v:,.2f}")
+
+    # 3. Missing values scattered across several columns.
+    for col, frac in [("city", 0.07), ("quantity", 0.06), ("order_date", 0.05), ("status", 0.04)]:
+        mask = rng.random(n) < frac
+        df[col] = df[col].astype(object)
+        df.loc[mask, col] = np.nan
+
+    # 4. Invisible zero-width characters hiding inside some customer names.
+    for idx in [5, 33, 71, 120]:
+        df.loc[idx, "customer"] = df.loc[idx, "customer"].replace(" ", "​ ")
+
+    # 5. Exact duplicate rows.
+    df = pd.concat([df, df.iloc[[3, 12, 40, 41, 100, 150]]], ignore_index=True)
+
+    return df.to_csv(index=False)
+
+
+@app.errorhandler(413)
+def too_large(_e):
+    return jsonify({"error": f"File is larger than the {MAX_UPLOAD_MB} MB limit for this demo."}), 413
+
+
+@app.route("/sample.csv")
+def sample_csv():
+    return send_file(
+        io.BytesIO(_build_sample_csv().encode("utf-8")),
+        mimetype="text/csv",
+        as_attachment=True,
+        download_name="sample_messy_orders.csv",
+    )
+
+
 @app.route("/")
 def index():
-    return render_template("index.html")
+    return render_template(
+        "index.html",
+        max_upload_mb=MAX_UPLOAD_MB,
+        contact_url=os.environ.get("CONTACT_URL", "").strip(),
+    )
 
 @app.route("/run", methods=["POST"])
 def run():
@@ -1042,6 +1135,8 @@ def run():
 
     token = str(uuid.uuid4())[:8]
     OUTPUT_STORE[token] = {"clean": clean_df, "anomaly": anomaly_df, "errors": error_df}
+    while len(OUTPUT_STORE) > MAX_STORED_RESULTS:
+        OUTPUT_STORE.pop(next(iter(OUTPUT_STORE)))
 
     preview_cols = [c for c in clean_df.columns if not c.endswith("_original")][:7]
     preview = (

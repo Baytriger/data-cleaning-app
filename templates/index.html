@@ -215,6 +215,50 @@ tr.anom td { background: #fffbf2; color: #9a6500; }
   vertical-align: middle; margin-right: 5px;
 }
 @keyframes spin { to { transform: rotate(360deg); } }
+
+/* Intro */
+.intro p { font-size: 13px; color: #555; line-height: 1.65; margin-bottom: .6rem; }
+.intro .lead { font-size: 16px; font-weight: 500; color: #1a1a1a; letter-spacing: -0.1px; }
+.intro .for { color: #888; }
+.sample-btn {
+  padding: 9px 14px; margin-top: .4rem;
+  background: #fff; color: #1a1a1a;
+  border: 1px solid #1a1a1a; border-radius: 4px;
+  font-family: 'IBM Plex Sans', sans-serif; font-size: 13px; font-weight: 500; cursor: pointer;
+  transition: background .15s;
+}
+.sample-btn:hover:not(:disabled) { background: #f2f1ed; }
+.sample-btn:disabled { opacity: .5; cursor: wait; }
+.sample-note { display: block; font-size: 11px; color: #aaa; margin-top: 6px; line-height: 1.5; }
+
+.privacy { font-size: 11px; color: #aaa; line-height: 1.6; margin-top: .8rem; }
+
+/* What changed */
+.changes {
+  display: grid; grid-template-columns: repeat(2, 1fr); gap: .5rem .9rem;
+  margin: 0 0 .2rem;
+}
+.change {
+  background: #f9f9f7; border-left: 2px solid #ddd; border-radius: 0 4px 4px 0;
+  padding: .6rem .85rem; font-size: 12px; color: #555; line-height: 1.5;
+}
+.change b { color: #1a1a1a; font-family: 'IBM Plex Mono', monospace; font-weight: 500; }
+.change.ok   { border-left-color: #2e7d52; }
+.change.warn { border-left-color: #d4aa5a; }
+.change .sub { display: block; color: #999; font-size: 11px; margin-top: 2px; }
+
+.contact { font-size: 12px; color: #888; text-align: center; margin-top: 1.6rem; }
+.contact a { color: #1a1a1a; }
+
+@media (max-width: 560px) {
+  body { padding: 1.5rem 1rem; }
+  .metrics { grid-template-columns: repeat(2, 1fr); }
+  .changes { grid-template-columns: 1fr; }
+  .label-row { flex-direction: column; }
+  .dl-row { flex-direction: column; }
+  .step span { display: none; }
+  .step.active span { display: inline; }
+}
 </style>
 </head>
 <body>
@@ -225,14 +269,33 @@ tr.anom td { background: #fffbf2; color: #9a6500; }
     <p>Isolation Forest &nbsp;&middot;&nbsp; Random Forest Imputation &nbsp;&middot;&nbsp; Python</p>
   </div>
 
+  <!-- Intro -->
+  <div class="card intro">
+    <p class="lead">Turn a messy CSV into an analysis-ready dataset in one click.</p>
+    <p>
+      The tool removes exact duplicates, tidies text and number formats, fills missing values
+      (Random Forest for numbers, sensible fallbacks for text and dates) and flags unusual
+      rows with Isolation Forest. You get a cleaned file, an anomaly report and a list of
+      issues to review, plus a plain summary of what changed.
+    </p>
+    <p class="for">Useful for analysts, researchers and small teams who need clean data before building reports or dashboards.</p>
+    <button class="sample-btn" id="sample-btn" type="button" onclick="loadSample()">Try it with sample data</button>
+    <span class="sample-note" id="sample-note">No file handy? This loads a made-up orders table with duplicates, gaps and outliers added on purpose.</span>
+  </div>
+
   <!-- Step 1: Upload -->
   <div class="card">
     <div class="section-label">1 &nbsp; Upload dataset</div>
     <div class="drop-zone" id="drop-zone" onclick="document.getElementById('file-input').click()">
       <div class="icon">&#8686;</div>
       <p>Drop your CSV file here, or click to browse</p>
-      <span>Structured tabular data &nbsp;·&nbsp; .csv format</span>
+      <span>Structured tabular data &nbsp;·&nbsp; .csv format &nbsp;·&nbsp; up to {{ max_upload_mb }} MB</span>
     </div>
+    <p class="privacy">
+      Your file is processed in server memory and the app does not write it to disk. Results are
+      held only temporarily and may disappear at any time, so download what you need straight away.
+      Please do not upload data you are not allowed to share.
+    </p>
     <input type="file" id="file-input" accept=".csv">
     <div id="file-tag" style="display:none" class="file-tag">
       <span>&#10003;</span>
@@ -286,6 +349,8 @@ tr.anom td { background: #fffbf2; color: #9a6500; }
     <div class="card">
       <div class="section-label">4 &nbsp; Results</div>
       <div class="metrics" id="metrics"></div>
+      <div class="section-label">What changed</div>
+      <div class="changes" id="changes"></div>
       <div class="sep"></div>
       <div class="section-label">Preview — cleaned data (first 10 rows)</div>
       <div class="tscroll" id="preview"></div>
@@ -298,6 +363,10 @@ tr.anom td { background: #fffbf2; color: #9a6500; }
       </div>
     </div>
   </div>
+
+  {% if contact_url %}
+  <p class="contact">Need this run on your own data, or a custom dashboard on top of it? <a href="{{ contact_url }}">Get in touch</a>.</p>
+  {% endif %}
 
 </div>
 <script>
@@ -317,7 +386,75 @@ dz.addEventListener('drop', e => {
   else logLine('Only .csv files are supported.', 'err');
 });
 
+const MAX_UPLOAD_MB = {{ max_upload_mb }};
+
+function esc(v) {
+  return String(v ?? '').replace(/[&<>"']/g, ch => (
+    { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]
+  ));
+}
+
+async function loadSample() {
+  const btn = document.getElementById('sample-btn');
+  btn.disabled = true;
+  try {
+    const res = await fetch('/sample.csv');
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    const blob = await res.blob();
+    const file = new File([blob], 'sample_messy_orders.csv', { type: 'text/csv' });
+    const dt = new DataTransfer();
+    dt.items.add(file);
+    document.getElementById('file-input').files = dt.files;
+    document.getElementById('cfg-label').value = '';
+    handleFile(file);
+    logLine('Sample data loaded (synthetic, generated for this demo). Press "Run pipeline".');
+  } catch (e) {
+    logLine('Could not load sample data: ' + e.message, 'err');
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+function changeItem(html, cls) {
+  return `<div class="change ${cls || ''}">${html}</div>`;
+}
+
+function renderChanges(s) {
+  const n = v => Number(v || 0).toLocaleString();
+  const items = [];
+
+  items.push(changeItem(
+    `Rows: <b>${n(s.rows_in)}</b> in, <b>${n(s.rows_out)}</b> out` +
+    `<span class="sub">${n(s.dups_removed)} exact duplicate row(s) removed</span>`,
+    s.dups_removed > 0 ? 'ok' : ''
+  ));
+  items.push(changeItem(
+    `Missing values: <b>${n(s.missing_before)}</b> before, <b>${n(s.missing_after)}</b> after` +
+    `<span class="sub">${n(s.imputed_rows)} row(s) had at least one value filled in</span>`,
+    s.missing_after === 0 && s.missing_before > 0 ? 'ok' : (s.missing_after > 0 ? 'warn' : '')
+  ));
+  items.push(changeItem(
+    `Anomalies flagged: <b>${n(s.anomalies)}</b>` +
+    `<span class="sub">Rows are kept in the cleaned file with an anomaly flag and score; see anomaly_report.csv</span>`,
+    s.anomalies > 0 ? 'warn' : ''
+  ));
+  const review = Number(s.errors || 0);
+  items.push(changeItem(
+    `Issues to review: <b>${n(review)}</b>` +
+    `<span class="sub">${n(s.near_dup_rows)} possible near-duplicate row(s); full list in uncorrectable_errors.csv</span>`,
+    review > 0 ? 'warn' : 'ok'
+  ));
+
+  document.getElementById('changes').innerHTML = items.join('');
+}
+
 function handleFile(f) {
+  if (f.size > MAX_UPLOAD_MB * 1024 * 1024) {
+    document.getElementById('run-btn').disabled = true;
+    document.getElementById('file-tag').style.display = 'none';
+    logLine(`That file is ${(f.size / 1048576).toFixed(1)} MB. The limit for this demo is ${MAX_UPLOAD_MB} MB.`, 'err');
+    return;
+  }
   document.getElementById('fname').textContent = f.name;
   document.getElementById('fsize').textContent = (f.size / 1024).toFixed(1) + ' KB';
   document.getElementById('file-tag').style.display = 'flex';
@@ -406,14 +543,15 @@ async function runPipeline() {
     </div>`;
   }
   document.getElementById('metrics').innerHTML = mHtml;
+  renderChanges(s);
 
   const {cols, rows} = data.preview;
   document.getElementById('preview').innerHTML = `
     <table>
-      <thead><tr>${cols.map(c => `<th>${c}</th>`).join('')}</tr></thead>
+      <thead><tr>${cols.map(c => `<th>${esc(c)}</th>`).join('')}</tr></thead>
       <tbody>${rows.map(r =>
         `<tr class="${r['anomaly_flag'] === '-1' ? 'anom' : ''}">
-          ${cols.map(c => `<td title="${r[c] ?? ''}">${r[c] ?? ''}</td>`).join('')}
+          ${cols.map(c => `<td title="${esc(r[c])}">${esc(r[c])}</td>`).join('')}
         </tr>`
       ).join('')}</tbody>
     </table>`;
