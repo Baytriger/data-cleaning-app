@@ -38,6 +38,12 @@ class Config:
     @property
     def max_trials_per_ip(self):  return _int("MAX_TRIALS_PER_IP", 3, 1, 1000)
     @property
+    def max_email_trials_per_ip(self):  return _int("MAX_EMAIL_TRIALS_PER_IP", 1, 1, 1000)
+    @property
+    def max_email_trials_per_hour(self):  return _int("MAX_EMAIL_TRIALS_PER_HOUR", 40, 1, 100000)
+    @property
+    def turnstile_site_key(self):  return os.environ.get("TURNSTILE_SITE_KEY", "").strip()
+    @property
     def trial_window_days(self):  return _int("TRIAL_WINDOW_DAYS", 30, 1, 365)
     @property
     def max_pending_checkouts(self):  return _int("MAX_PENDING_CHECKOUTS", 5, 1, 50)
@@ -104,14 +110,17 @@ def init_security(app):
     def _headers(resp):
         nonce = getattr(g, "csp_nonce", "")
         connect = ["'self'"] + ([cfg.supabase_url] if cfg.supabase_url else [])
+        ts = cfg.turnstile_site_key != ""          # Cloudflare Turnstile (bot check on email sign-in)
+        script_extra = " https://challenges.cloudflare.com" if ts else ""
         csp = "; ".join([
             "default-src 'none'",
-            f"script-src 'self' 'nonce-{nonce}'",
+            f"script-src 'self' 'nonce-{nonce}'{script_extra}",
             f"style-src 'self' 'nonce-{nonce}' https://fonts.googleapis.com",
             "style-src-attr 'unsafe-inline'",
             "font-src https://fonts.gstatic.com",
             "img-src 'self' data:",
             "connect-src " + " ".join(connect),
+            "frame-src https://challenges.cloudflare.com" if ts else "frame-src 'none'",
             "form-action 'self'",
             "frame-ancestors 'none'",
             "base-uri 'none'",
@@ -146,13 +155,13 @@ error_response = _error
 
 
 def login_required(fn):
-    """Require a valid Google sign-in and load the caller's account into g.user / g.account."""
+    """Require a valid sign-in and load the caller's account into g.user / g.account."""
     @wraps(fn)
     def wrapper(*args, **kwargs):
         header = request.headers.get("Authorization", "")
         scheme, _, token = header.partition(" ")
         if scheme.lower() != "bearer" or not token:
-            return _error(401, "Please sign in with Google to continue.")
+            return _error(401, "Please sign in to continue.")
         try:
             user = auth.verify_token(token.strip())
         except auth.AuthError as e:
@@ -163,9 +172,14 @@ def login_required(fn):
             account = store.ensure_account(
                 user["user_id"], user["email"], user["email_norm"], hash_ip(client_ip()),
                 trial_credits=cfg.trial_credits,
-                max_trials_per_ip=cfg.max_trials_per_ip,
+                max_trials_per_ip=cfg.max_email_trials_per_ip if user["weak"] else cfg.max_trials_per_ip,
                 window_days=cfg.trial_window_days,
+                weak=user["weak"], relink=user["relink"],
+                weak_hourly=cfg.max_email_trials_per_hour,
             )
+        except store.EmailConflict:
+            return _error(409, "This email already has an account that was created another way. "
+                               "Please sign in the way you did the first time.")
         except Exception:
             log.exception("account lookup failed")
             return _error(503, "The service is temporarily unavailable. Please try again shortly.")

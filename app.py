@@ -1114,6 +1114,18 @@ def _build_sample_csv() -> str:
     return df.to_csv(index=False)
 
 
+_cleaned_sample_cache = {}
+
+
+def cleaned_sample_csv() -> str:
+    """The synthetic sample after the pipeline has cleaned it (computed once per process).
+    Used only for the public dashboard demo, so it holds no customer data."""
+    if "csv" not in _cleaned_sample_cache:
+        clean_df, *_ = run_pipeline(pd.read_csv(io.StringIO(_build_sample_csv())), None, DEFAULT_CONTAMINATION, False)
+        _cleaned_sample_cache["csv"] = clean_df.to_csv(index=False)
+    return _cleaned_sample_cache["csv"]
+
+
 @app.errorhandler(413)
 def too_large(_e):
     return jsonify({"error": f"File is larger than the {MAX_UPLOAD_MB} MB limit."}), 413
@@ -1151,6 +1163,7 @@ def index():
         contact_url=os.environ.get("CONTACT_URL", DEFAULT_CONTACT_URL).strip(),
         supabase_url=cfg.supabase_url,
         supabase_anon_key=cfg.supabase_anon_key,
+        turnstile_site_key=cfg.turnstile_site_key,
     )
 
 @app.route("/run", methods=["POST"])

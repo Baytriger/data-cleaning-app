@@ -148,9 +148,16 @@ def test_missing_kid_rejected():
     ({"is_anonymous": True}, "anonymous"),
     ({"iat": int(time.time()) - 3 * 24 * 3600, "exp": int(time.time()) + 3600}, "token age"),
     ({"iat": int(time.time()) + 3600, "exp": int(time.time()) + 7200}, "invalid token"),
-    ({"app_metadata": {"provider": "email", "providers": ["email"]}}, "provider"),
     ({"app_metadata": {"provider": "github", "providers": ["github"]}}, "provider"),
-    ({"app_metadata": {"provider": "google", "providers": ["google", "email"]}}, "provider"),
+    ({"app_metadata": {"provider": "google", "providers": ["google", "github"]}}, "provider"),
+    ({"app_metadata": {"provider": "phone", "providers": ["phone"]}}, "provider"),
+    ({"app_metadata": {"provider": "google", "providers": "google"}}, "provider"),
+    ({"app_metadata": {"provider": "google", "providers": []}}, "provider"),
+    # A Microsoft identity linked onto another account is the "unverified email" takeover path.
+    ({"app_metadata": {"provider": "google", "providers": ["google", "azure"]}}, "microsoft"),
+    ({"app_metadata": {"provider": "email", "providers": ["email", "azure"]}}, "microsoft"),
+    ({"app_metadata": {"provider": "azure", "providers": ["azure"]}, "user_metadata": {"email_verified": False}}, "not verified"),
+    ({"app_metadata": {"provider": "email", "providers": ["email"]}, "user_metadata": {"email_verified": False}}, "not verified"),
     ({"app_metadata": {}}, "provider"),
     ({"user_metadata": {"email_verified": False}}, "not verified"),
     ({"user_metadata": {"email_verified": "true"}}, "not verified"),
@@ -191,7 +198,8 @@ def test_jwks_outage_fails_closed(env, monkeypatch):
     ("A.B.C+promo@Gmail.com", "abc@gmail.com"),
     ("abc@googlemail.com", "abc@gmail.com"),
     ("  First.Last@Company.co.uk ", "first.last@company.co.uk"),
-    ("user+tag@company.com", "user+tag@company.com"),     # only Gmail's +tags are known to be aliases
+    ("user+tag@company.com", "user@company.com"),         # +tags are aliases of one mailbox
+    ("First.Last+x@Outlook.com", "first.last@outlook.com"),  # dots still matter outside Gmail
 ])
 def test_email_normalisation(raw, norm):
     assert auth.normalise_email(raw) == norm
@@ -201,3 +209,35 @@ def test_email_normalisation(raw, norm):
 def test_bad_emails(bad):
     with pytest.raises(auth.AuthError):
         auth.normalise_email(bad)
+
+
+# -------------------------------------------------------- sign-in methods ---
+
+def test_google_is_strong_and_may_relink():
+    u = auth.verify_token(sign(claims()))
+    assert (u["provider"], u["weak"], u["relink"]) == ("google", False, True)
+
+
+def test_email_code_login_is_weak_and_may_relink():
+    tok = sign(claims(email="someone@proton.me", app_metadata={"provider": "email", "providers": ["email"]},
+                      user_metadata={}))                      # no email_verified claim: the code proved it
+    u = auth.verify_token(tok)
+    assert (u["provider"], u["weak"], u["relink"]) == ("email", True, True)
+
+
+def test_microsoft_login_never_relinks():
+    tok = sign(claims(email="someone@outlook.com", app_metadata={"provider": "azure", "providers": ["azure"]},
+                      user_metadata={}))
+    u = auth.verify_token(tok)
+    assert (u["provider"], u["weak"], u["relink"]) == ("azure", False, False)
+
+
+def test_google_account_with_email_linked_counts_as_weak():
+    tok = sign(claims(app_metadata={"provider": "google", "providers": ["google", "email"]}))
+    assert auth.verify_token(tok)["weak"] is True
+
+
+def test_extra_blocked_domains_from_env(monkeypatch):
+    monkeypatch.setenv("BLOCKED_EMAIL_DOMAINS", "bad.example, Spam.Test")
+    rejects(sign(claims(email="a@spam.test")), "disposable")
+    assert auth.verify_token(sign(claims()))["provider"] == "google"

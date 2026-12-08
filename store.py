@@ -47,13 +47,33 @@ def tx():
         conn.close()
 
 
-def ensure_account(user_id, email, email_norm, ip_hash, *, trial_credits, max_trials_per_ip, window_days):
-    with tx() as conn:
-        row = conn.execute(
-            "select * from app.ensure_account(%s, %s, %s, %s, %s, %s, %s)",
-            (user_id, email, email_norm, ip_hash, trial_credits, max_trials_per_ip, window_days),
-        ).fetchone()
+class EmailConflict(Exception):
+    """This email already belongs to an account that this sign-in method may not take over."""
+
+
+def ensure_account(user_id, email, email_norm, ip_hash, *, trial_credits, max_trials_per_ip, window_days,
+                   weak=False, relink=True, weak_hourly=40):
+    try:
+        with tx() as conn:
+            row = conn.execute(
+                "select * from app.ensure_account(%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+                (user_id, email, email_norm, ip_hash, trial_credits, max_trials_per_ip, window_days,
+                 weak, relink, weak_hourly),
+            ).fetchone()
+    except psycopg.errors.RaiseException as e:
+        if "email_conflict" in str(e):
+            raise EmailConflict() from e
+        raise
     return row
+
+
+def has_purchased(account_id) -> bool:
+    """True once the account has completed at least one paid pack (unlocks dashboards)."""
+    with tx() as conn:
+        return conn.execute(
+            "select exists (select 1 from app.payments where account_id = %s and status = 'paid') as ok",
+            (account_id,),
+        ).fetchone()["ok"]
 
 
 def get_account(user_id):

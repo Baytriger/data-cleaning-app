@@ -33,9 +33,11 @@ create table if not exists app.trial_grants (
     id         bigserial primary key,
     ip_hash    text not null,
     account_id uuid not null,
+    weak       boolean not null default false,   -- granted to an email-code sign-in
     granted_at timestamptz not null default now()
 );
-create index if not exists trial_grants_ip_idx on app.trial_grants (ip_hash, granted_at);
+create index if not exists trial_grants_ip_idx on app.trial_grants (ip_hash, weak, granted_at);
+create index if not exists trial_grants_weak_idx on app.trial_grants (weak, granted_at);
 
 -- Append-only audit trail. (reason, ref) is unique, which is what makes trial
 -- grants, purchases and refunds idempotent.
@@ -97,7 +99,10 @@ create or replace function app.ensure_account(
     p_ip_hash        text,
     p_trial_credits  integer,
     p_max_trials_ip  integer,
-    p_window_days    integer
+    p_window_days    integer,
+    p_weak           boolean default false,   -- email-code sign-in: inboxes are free
+    p_relink         boolean default true,    -- may adopt an existing same-email account
+    p_weak_hourly    integer default 40       -- global brake on email-code trials per hour
 ) returns table (account_id uuid, credits integer, trial_granted boolean, trial_denied boolean)
 language plpgsql
 set search_path = app, pg_catalog
@@ -105,6 +110,7 @@ as $$
 declare
     v_acc   app.accounts%rowtype;
     v_count integer;
+    v_ok    boolean;
 begin
     -- Serialise concurrent first sign-ins for the same email and for the same network.
     perform pg_advisory_xact_lock(hashtext('email:' || p_email_norm));
@@ -112,10 +118,15 @@ begin
 
     select * into v_acc from app.accounts a where a.user_id = p_user_id;
     if not found then
-        -- Same person signing up again after their auth user was deleted:
-        -- re-link instead of creating a second account (and a second trial).
         select * into v_acc from app.accounts a where a.email_norm = p_email_norm;
         if found then
+            if not p_relink then
+                -- e.g. a Microsoft login claiming an address that already has an
+                -- account: never hand that account over on an unverified claim.
+                raise exception 'email_conflict' using errcode = 'P0001';
+            end if;
+            -- Same person signing up again after their auth user was deleted:
+            -- re-link instead of creating a second account (and a second trial).
             update app.accounts a set user_id = p_user_id where a.id = v_acc.id;
         end if;
     end if;
@@ -125,16 +136,29 @@ begin
         return;
     end if;
 
+    -- Email-code accounts are counted separately (one household may legitimately
+    -- have a Google user and an email user) and are also rate-limited globally,
+    -- so a script cannot mint trials faster than p_weak_hourly per hour.
     select count(*) into v_count
     from app.trial_grants t
     where t.ip_hash = p_ip_hash
+      and t.weak = p_weak
       and t.granted_at > now() - make_interval(days => p_window_days);
+    v_ok := v_count < p_max_trials_ip;
 
-    if v_count < p_max_trials_ip then
+    if v_ok and p_weak then
+        perform pg_advisory_xact_lock(hashtext('weak-global'));
+        select count(*) into v_count
+        from app.trial_grants t
+        where t.weak and t.granted_at > now() - interval '1 hour';
+        v_ok := v_count < p_weak_hourly;
+    end if;
+
+    if v_ok then
         insert into app.accounts (user_id, email, email_norm, credits, trial_granted)
         values (p_user_id, p_email, p_email_norm, p_trial_credits, true)
         returning * into v_acc;
-        insert into app.trial_grants (ip_hash, account_id) values (p_ip_hash, v_acc.id);
+        insert into app.trial_grants (ip_hash, account_id, weak) values (p_ip_hash, v_acc.id, p_weak);
         insert into app.credit_ledger (account_id, delta, reason, ref)
         values (v_acc.id, p_trial_credits, 'trial', v_acc.id::text);
         return query select v_acc.id, v_acc.credits, true, false;

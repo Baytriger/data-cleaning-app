@@ -250,6 +250,39 @@ tr.anom td { background: #fffbf2; color: #9a6500; }
 
 [hidden] { display: none !important; }
 
+/* Sign-in options */
+.signin-opts { display: flex; gap: .6rem; flex-wrap: wrap; }
+.g-btn.alt { background: #fff; color: #1a1a1a; border-color: #cfcec9; }
+.g-btn.alt:hover:not(:disabled) { background: #f2f1ed; }
+.or-line { display: flex; align-items: center; gap: .7rem; margin: .9rem 0 .7rem; font-size: 11px; color: #aaa; }
+.or-line::before, .or-line::after { content: ""; flex: 1; height: 1px; background: #ecebe6; }
+.email-row { display: flex; gap: .5rem; flex-wrap: wrap; }
+.email-row input {
+  flex: 1; min-width: 180px; padding: 8px 10px; border: 1px solid #cfcec9; border-radius: 4px;
+  font-family: 'IBM Plex Sans', sans-serif; font-size: 13px; background: #fff;
+}
+#ts-box { margin-top: .6rem; }
+
+/* Dashboard */
+.badge { margin-left: 8px; padding: 1px 7px; border-radius: 9px; background: #f2f1ed; color: #555;
+  font-family: 'IBM Plex Mono', monospace; font-size: 10px; letter-spacing: 0; text-transform: none; }
+.dash-lock { padding: .9rem 1rem; background: #faf9f6; border: 1px dashed #cfcec9; border-radius: 4px;
+  font-size: 13px; color: #555; line-height: 1.6; margin-bottom: 1rem; }
+.kpi-row { display: flex; gap: .4rem; flex-wrap: wrap; align-items: center; margin-bottom: .5rem; }
+.kpi-row select { padding: 6px 8px; border: 1px solid #cfcec9; border-radius: 4px; background: #fff;
+  font-family: 'IBM Plex Sans', sans-serif; font-size: 12px; max-width: 170px; }
+.kpi-row .x { margin-left: auto; }
+.dash-actions { display: flex; gap: .6rem; margin: .8rem 0 1rem; flex-wrap: wrap; }
+.dash-actions .dl-btn { flex: 0 0 auto; padding: 8px 14px; }
+.dash-note { font-size: 11px; color: #999; margin: .4rem 0; }
+.dash-sample { opacity: .96; }
+@media print {
+  body.print-dash * { visibility: hidden; }
+  body.print-dash #dash-out, body.print-dash #dash-out * { visibility: visible; }
+  body.print-dash #dash-out { position: absolute; left: 0; top: 0; width: 100%; }
+}
+
+
 /* Account */
 .account .acct-line { font-size: 13px; color: #555; margin-bottom: .7rem; line-height: 1.6; }
 .account .acct-note { font-size: 11px; color: #999; line-height: 1.6; margin-top: .6rem; }
@@ -309,7 +342,7 @@ tr.anom td { background: #fffbf2; color: #9a6500; }
 }
 </style>
 </head>
-<body data-supabase-url="{{ supabase_url }}" data-supabase-key="{{ supabase_anon_key }}">
+<body data-turnstile-key="{{ turnstile_site_key }}" data-supabase-url="{{ supabase_url }}" data-supabase-key="{{ supabase_anon_key }}">
 <div class="shell">
 
   <div class="topbar">
@@ -334,7 +367,21 @@ tr.anom td { background: #fffbf2; color: #9a6500; }
   <div class="card account" id="account-card">
     <div id="signed-out">
       <p class="acct-line">Sign in to run the tool. Your first file is free.</p>
-      <button class="g-btn" id="signin-btn" type="button">Continue with Google</button>
+      <div class="signin-opts">
+        <button class="g-btn" id="signin-btn" type="button">Continue with Google</button>
+        <button class="g-btn alt" id="signin-ms" type="button">Continue with Microsoft</button>
+      </div>
+      <div class="or-line">or use any email address</div>
+      <form class="email-row" id="email-form" autocomplete="on">
+        <input type="email" id="email-in" placeholder="you@example.com" maxlength="254" required autocomplete="email">
+        <button class="g-btn alt" id="email-send" type="submit">Email me a code</button>
+      </form>
+      <form class="email-row" id="code-form" hidden autocomplete="one-time-code">
+        <input type="text" id="code-in" inputmode="numeric" pattern="[0-9]{6,10}" maxlength="10" placeholder="Code from your email" required autocomplete="one-time-code">
+        <button class="g-btn" id="code-verify" type="submit">Verify</button>
+        <button class="link-btn" id="code-back" type="button">Use a different email</button>
+      </form>
+      <div id="ts-box"></div>
       <p class="acct-note" id="auth-note"></p>
     </div>
     <div id="signed-in" hidden>
@@ -380,7 +427,7 @@ tr.anom td { background: #fffbf2; color: #9a6500; }
     <p class="privacy">
       Your file is processed in server memory and the app does not write it to disk or keep it
       afterwards; the results live only in your browser tab, so download what you need before you
-      close or refresh the page. We store your email address (from Google sign-in), how many runs
+      close or refresh the page. We store your email address (from your sign-in), how many runs
       you have left and your payment records. Please do not upload data you are not allowed to share.
     </p>
     <input type="file" id="file-input" accept=".csv">
@@ -447,6 +494,29 @@ tr.anom td { background: #fffbf2; color: #9a6500; }
         <a class="dl-btn primary off" id="dl-clean">&#8595; &nbsp;cleaned_dataset.csv</a>
         <a class="dl-btn off" id="dl-anom">&#9651; &nbsp;anomaly_report.csv</a>
         <a class="dl-btn off" id="dl-err">&#9675; &nbsp;uncorrectable_errors.csv</a>
+      </div>
+      <div class="sep"></div>
+      <div class="section-label">Dashboard <span class="badge" id="dash-badge">included with any pack</span></div>
+      <div id="dash-locked" hidden>
+        <div class="dash-lock">
+          Turn this cleaned file into a KPI dashboard: pick the measures you care about and get tiles and
+          charts, each with a plain-English note on how it was calculated. Dashboards are included with
+          any pack. Below is an example built from the sample data.
+          <div style="margin-top:.6rem"><button class="g-btn" id="dash-buy" type="button">See packs</button></div>
+        </div>
+      </div>
+      <div id="dash-builder" hidden>
+        <div id="kpi-rows"></div>
+        <div class="dash-actions">
+          <button class="dl-btn" id="kpi-add" type="button">+ Add KPI</button>
+          <button class="dl-btn primary" id="dash-build" type="button">Build dashboard</button>
+        </div>
+      </div>
+      <p class="dash-note" id="dash-note"></p>
+      <div id="dash-out"></div>
+      <div class="dash-actions" id="dash-actions" hidden>
+        <button class="dl-btn" id="dash-save" type="button">&#8595; &nbsp;Download as HTML</button>
+        <button class="dl-btn" id="dash-print" type="button">Print / save as PDF</button>
       </div>
     </div>
   </div>
@@ -577,7 +647,7 @@ async function runPipeline() {
   setStep(1);
 
   if (!session) {
-    logLine('Please sign in with Google first. Your first file is free.', 'err');
+    logLine('Please sign in first. Your first file is free.', 'err');
     btn.disabled = false; btn.textContent = 'Run pipeline'; setStep(0);
     document.getElementById('account-card').scrollIntoView({ behavior: 'smooth', block: 'center' });
     return;
@@ -670,6 +740,8 @@ async function runPipeline() {
 
   document.getElementById('results').style.display = 'block';
   btn.disabled = false; btn.textContent = 'Run pipeline';
+  lastCleanCsv = data.files.clean;
+  setupDashboard();
 }
 
 /* ------------------------------------------------------------------ account --- */
@@ -677,6 +749,7 @@ const $ = id => document.getElementById(id);
 const SB_URL = document.body.dataset.supabaseUrl;
 const SB_KEY = document.body.dataset.supabaseKey;
 let sb = null, session = null, packsData = null, currency = null, credits = null;
+let dashboardsOn = false, lastCleanCsv = null, dashCols = null, captchaToken = null, tsWidget = null;
 
 async function api(path, opts = {}) {
   const headers = { ...(opts.headers || {}) };
@@ -730,6 +803,8 @@ async function refreshMe() {
   if (res.status === 401) { await doSignOut(); $('auth-note').textContent = (j && j.error) || ''; return; }
   if (!res.ok) { $('acct-note').textContent = (j && j.error) || 'Could not load your account.'; return; }
   setCredits(j.credits);
+  dashboardsOn = !!j.dashboards;
+  if (lastCleanCsv) setupDashboard();
   if (j.trial_denied) {
     $('acct-note').textContent = 'The free trial is not available from this network. Buy a pack to continue.';
     openBuy();
@@ -807,6 +882,7 @@ async function handlePaymentReturn() {
   const { res, j } = await api('/api/payments/verify?reference=' + encodeURIComponent(ref));
   if (res.ok && j.status === 'paid') {
     setCredits(j.credits);
+    dashboardsOn = true; if (lastCleanCsv) setupDashboard();
     note.classList.remove('err'); note.textContent = 'Payment confirmed. You have ' + j.credits + ' run' + (j.credits === 1 ? '' : 's') + ' available.';
     $('buy-panel').hidden = true;
   } else if (res.ok) {
@@ -816,7 +892,157 @@ async function handlePaymentReturn() {
   }
 }
 
+/* ---------------------------------------------------------------- dashboard --- */
+const AGG_LABELS = { sum: 'Sum', mean: 'Average', median: 'Median', min: 'Minimum', max: 'Maximum', count: 'Count', nunique: 'Distinct count' };
+const NUM_AGGS = ['sum', 'mean', 'median', 'min', 'max'];
+let kpiDefs = [], lastDash = null, dashDoneCsv = null, dashDoneOn = null;
+
+const fmt = v => v === null || v === undefined ? '–' : Number(v).toLocaleString(undefined, { maximumFractionDigits: 2 });
+
+function tileHtml(k) {
+  return `<div style="flex:1 1 150px;min-width:140px;padding:12px 14px;border:1px solid #e3e2dd;border-radius:4px;background:#fff">
+    <div style="font:500 11px 'IBM Plex Sans',sans-serif;color:#777">${esc(k.title)}</div>
+    <div style="font:500 24px 'IBM Plex Mono',monospace;color:#1a1a1a;margin-top:4px">${esc(fmt(k.value))}</div>
+    <div style="font:11px/1.5 'IBM Plex Sans',sans-serif;color:#999;margin-top:6px">${esc(k.how)}</div></div>`;
+}
+
+function barHtml(k) {
+  const max = Math.max(...k.series.map(p => Math.abs(p.value || 0)), 1e-9);
+  const rows = k.series.map(p => `<div style="display:flex;align-items:center;gap:8px;margin:3px 0;font:12px 'IBM Plex Sans',sans-serif">
+      <div style="width:110px;flex:none;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#444" title="${esc(p.label)}">${esc(p.label)}</div>
+      <div style="flex:1;background:#f2f1ed;border-radius:2px"><div style="height:14px;width:${Math.max(1, Math.abs(p.value || 0) / max * 100).toFixed(1)}%;background:#1a1a1a;border-radius:2px"></div></div>
+      <div style="width:70px;flex:none;text-align:right;font-family:'IBM Plex Mono',monospace;color:#1a1a1a">${esc(fmt(p.value))}</div></div>`).join('');
+  return `<div style="flex:1 1 320px;padding:12px 14px;border:1px solid #e3e2dd;border-radius:4px;background:#fff">
+    <div style="font:500 12px 'IBM Plex Sans',sans-serif;color:#1a1a1a;margin-bottom:6px">${esc(k.title)}</div>${rows}
+    <div style="font:11px/1.5 'IBM Plex Sans',sans-serif;color:#999;margin-top:6px">${esc(k.how)}</div></div>`;
+}
+
+function lineHtml(k) {
+  const pts = k.series.filter(p => p.value !== null);
+  const W = 520, H = 150, P = 6;
+  if (pts.length < 2) return `<div style="flex:1 1 320px;padding:12px 14px;border:1px solid #e3e2dd;border-radius:4px;background:#fff;font:12px 'IBM Plex Sans',sans-serif">${esc(k.title)}: not enough dates to draw a trend.</div>`;
+  const vals = pts.map(p => p.value), lo = Math.min(0, ...vals), hi = Math.max(...vals);
+  const span = (hi - lo) || 1;
+  const xy = pts.map((p, i) => [P + i * (W - 2 * P) / (pts.length - 1), H - P - (p.value - lo) / span * (H - 2 * P)]);
+  const d = xy.map((c, i) => (i ? 'L' : 'M') + c[0].toFixed(1) + ' ' + c[1].toFixed(1)).join(' ');
+  return `<div style="flex:1 1 320px;padding:12px 14px;border:1px solid #e3e2dd;border-radius:4px;background:#fff">
+    <div style="font:500 12px 'IBM Plex Sans',sans-serif;color:#1a1a1a;margin-bottom:6px">${esc(k.title)}</div>
+    <svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="${esc(k.title)}"><line x1="${P}" y1="${H - P}" x2="${W - P}" y2="${H - P}" stroke="#e3e2dd"/>
+      <path d="${d}" fill="none" stroke="#1a1a1a" stroke-width="2"/></svg>
+    <div style="display:flex;justify-content:space-between;font:11px 'IBM Plex Mono',monospace;color:#777"><span>${esc(pts[0].label)}</span><span>peak ${esc(fmt(hi))}</span><span>${esc(pts[pts.length - 1].label)}</span></div>
+    <div style="font:11px/1.5 'IBM Plex Sans',sans-serif;color:#999;margin-top:6px">${esc(k.how)}</div></div>`;
+}
+
+function dashboardHtml(kpis) {
+  const tiles = kpis.filter(k => k.kind === 'tile').map(tileHtml).join('');
+  const charts = kpis.filter(k => k.kind !== 'tile').map(k => k.kind === 'bar' ? barHtml(k) : lineHtml(k)).join('');
+  return `<div style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:10px">${tiles}</div><div style="display:flex;gap:10px;flex-wrap:wrap">${charts}</div>`;
+}
+
+function showDashboard(kpis, demo) {
+  lastDash = kpis;
+  $('dash-out').innerHTML = dashboardHtml(kpis);
+  $('dash-actions').hidden = !!demo;
+}
+
+function opt(value, label, sel) {
+  const o = document.createElement('option'); o.value = value; o.textContent = label; if (sel) o.selected = true; return o;
+}
+
+function renderKpiRows() {
+  const box = $('kpi-rows'); box.textContent = '';
+  const cols = dashCols || [];
+  const nums = cols.filter(c => c.kind === 'numeric'), cats = cols.filter(c => c.kind === 'category' || c.kind === 'text'), dates = cols.filter(c => c.kind === 'date');
+  kpiDefs.forEach((k, i) => {
+    const row = document.createElement('div'); row.className = 'kpi-row';
+    const kind = document.createElement('select');
+    [['tile', 'Single number'], ['bar', 'Bar chart'], ['line', 'Trend over time']].forEach(([v, l]) => kind.appendChild(opt(v, l, k.kind === v)));
+    const agg = document.createElement('select');
+    const metric = document.createElement('select');
+    const by = document.createElement('select');
+    const fill = () => {
+      agg.textContent = ''; metric.textContent = ''; by.textContent = '';
+      const aggs = [...NUM_AGGS, 'count', 'nunique'];
+      aggs.forEach(a => agg.appendChild(opt(a, AGG_LABELS[a], k.agg === a)));
+      metric.appendChild(opt('', k.agg === 'count' || !k.agg ? '(rows)' : '(choose column)', k.metric == null));
+      cols.forEach(c => metric.appendChild(opt(c.name, c.name, k.metric === c.name)));
+      by.hidden = k.kind === 'tile';
+      if (k.kind !== 'tile') (k.kind === 'bar' ? cats : dates).forEach(c => by.appendChild(opt(c.name, 'by ' + c.name, k.by === c.name)));
+    };
+    fill();
+    kind.addEventListener('change', () => { k.kind = kind.value; k.by = null; if (k.kind !== 'tile') { const l = k.kind === 'bar' ? cats : dates; k.by = l[0] ? l[0].name : null; } fill(); });
+    agg.addEventListener('change', () => { k.agg = agg.value; });
+    metric.addEventListener('change', () => { k.metric = metric.value || null; });
+    by.addEventListener('change', () => { k.by = by.value || null; });
+    const rm = document.createElement('button'); rm.type = 'button'; rm.className = 'link-btn x'; rm.textContent = 'Remove';
+    rm.addEventListener('click', () => { kpiDefs.splice(i, 1); renderKpiRows(); });
+    row.append(kind, agg, metric, by, rm);
+    box.appendChild(row);
+  });
+}
+
+async function buildDashboard() {
+  const note = $('dash-note'); note.classList.remove('err'); note.textContent = 'Building…';
+  $('dash-build').disabled = true;
+  const { res, j } = await api('/api/dashboard', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ csv: lastCleanCsv, kpis: kpiDefs }),
+  });
+  $('dash-build').disabled = false;
+  if (res.ok) { note.textContent = ''; showDashboard(j.kpis, false); return; }
+  note.classList.add('err'); note.textContent = (j && j.error) || 'Could not build the dashboard.';
+}
+
+async function setupDashboard() {
+  if (lastCleanCsv === dashDoneCsv && dashboardsOn === dashDoneOn) return;   // keep the user's edits
+  dashDoneCsv = lastCleanCsv; dashDoneOn = dashboardsOn;
+  const note = $('dash-note'); note.classList.remove('err'); note.textContent = '';
+  if (!dashboardsOn) {
+    $('dash-builder').hidden = true; $('dash-locked').hidden = false; $('dash-badge').textContent = 'included with any pack';
+    try {
+      const r = await fetch('/api/dashboard/demo'); const j = await r.json();
+      if (r.ok) { showDashboard(j.kpis, true); note.textContent = 'Example built from the sample data, not your file.'; }
+    } catch (_) { /* demo is optional */ }
+    return;
+  }
+  $('dash-locked').hidden = true; $('dash-badge').textContent = 'unlocked';
+  const { res, j } = await api('/api/dashboard/columns', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ csv: lastCleanCsv }),
+  });
+  if (!res.ok) { note.classList.add('err'); note.textContent = (j && j.error) || 'Could not prepare the dashboard.'; return; }
+  dashCols = j.columns; kpiDefs = j.suggested;
+  $('dash-builder').hidden = false;
+  renderKpiRows();
+  buildDashboard();
+}
+
+function dashboardFile() {
+  return '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">' +
+    '<title>KPI dashboard</title></head><body style="margin:0;padding:24px;background:#f7f6f2;font-family:system-ui,sans-serif">' +
+    '<h1 style="font:500 18px system-ui,sans-serif;margin:0 0 14px">KPI dashboard</h1>' + dashboardHtml(lastDash) +
+    '<p style="font:11px system-ui,sans-serif;color:#999;margin-top:16px">Built with the Automated Data Cleaning tool.</p></body></html>';
+}
+
+function initDashboardUi() {
+  $('kpi-add').addEventListener('click', () => {
+    if (kpiDefs.length >= 8) { $('dash-note').textContent = 'You can add up to 8 KPIs.'; return; }
+    kpiDefs.push({ kind: 'tile', agg: 'count', metric: null, by: null }); renderKpiRows();
+  });
+  $('dash-build').addEventListener('click', buildDashboard);
+  $('dash-buy').addEventListener('click', () => { if (session) { openBuy(); $('account-card').scrollIntoView({ behavior: 'smooth' }); } });
+  $('dash-save').addEventListener('click', () => {
+    if (!lastDash) return;
+    const url = URL.createObjectURL(new Blob([dashboardFile()], { type: 'text/html;charset=utf-8' }));
+    const a = document.createElement('a'); a.href = url; a.download = 'kpi_dashboard.html';
+    document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 2000);
+  });
+  $('dash-print').addEventListener('click', () => {
+    document.body.classList.add('print-dash'); window.print(); document.body.classList.remove('print-dash');
+  });
+}
+
 function initAuth() {
+  initDashboardUi();
   $('sample-btn').addEventListener('click', loadSample);
   $('drop-zone').addEventListener('click', () => $('file-input').click());
   $('run-btn').addEventListener('click', runPipeline);
@@ -826,21 +1052,66 @@ function initAuth() {
     $('results').style.display = 'none';
   });
 
+  const authBtns = ['signin-btn', 'signin-ms', 'email-send', 'code-verify'];
   if (!SB_URL || !SB_KEY || !window.supabase) {
     $('auth-note').textContent = 'Sign-in is not set up on this server yet.';
-    $('signin-btn').disabled = true;
+    authBtns.forEach(id => $(id).disabled = true);
     return;
   }
   sb = window.supabase.createClient(SB_URL, SB_KEY, {
     auth: { flowType: 'pkce', persistSession: true, autoRefreshToken: true, detectSessionInUrl: true },
   });
-  $('signin-btn').addEventListener('click', async () => {
-    $('signin-btn').disabled = true;
+  const oauth = async (provider, btn, label, extra) => {
+    btn.disabled = true;
     const { error } = await sb.auth.signInWithOAuth({
-      provider: 'google',
-      options: { redirectTo: window.location.origin + '/', queryParams: { prompt: 'select_account' } },
+      provider,
+      options: { redirectTo: window.location.origin + '/', ...extra },
     });
-    if (error) { $('auth-note').textContent = 'Could not start Google sign-in. Please try again.'; $('signin-btn').disabled = false; }
+    if (error) { $('auth-note').textContent = 'Could not start ' + label + ' sign-in. Please try again.'; btn.disabled = false; }
+  };
+  $('signin-btn').addEventListener('click', () =>
+    oauth('google', $('signin-btn'), 'Google', { queryParams: { prompt: 'select_account' } }));
+  $('signin-ms').addEventListener('click', () =>
+    oauth('azure', $('signin-ms'), 'Microsoft', { scopes: 'email', queryParams: { prompt: 'select_account' } }));
+
+  // Email one-time code (no passwords). A bot check guards the "send code" step when configured.
+  const tsKey = document.body.dataset.turnstileKey;
+  if (tsKey) {
+    const sc = document.createElement('script');
+    sc.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit';
+    sc.async = true;
+    sc.onload = () => { tsWidget = window.turnstile.render('#ts-box', { sitekey: tsKey, callback: t => { captchaToken = t; } }); };
+    document.head.appendChild(sc);
+  }
+  let pendingEmail = '';
+  $('email-form').addEventListener('submit', async e => {
+    e.preventDefault();
+    const note = $('auth-note'); note.classList.remove('err');
+    if (tsKey && !captchaToken) { note.classList.add('err'); note.textContent = 'Please complete the check below first.'; return; }
+    $('email-send').disabled = true; note.textContent = 'Sending…';
+    const email = $('email-in').value.trim();
+    const { error } = await sb.auth.signInWithOtp({
+      email, options: { shouldCreateUser: true, ...(captchaToken ? { captchaToken } : {}) },
+    });
+    captchaToken = null; if (tsWidget !== null) try { window.turnstile.reset(tsWidget); } catch (_) {}
+    $('email-send').disabled = false;
+    if (error) { note.classList.add('err'); note.textContent = 'Could not send a code. Check the address and try again in a minute.'; return; }
+    pendingEmail = email;
+    $('email-form').hidden = true; $('code-form').hidden = false; $('ts-box').hidden = true;
+    note.textContent = 'We sent a code to ' + email + '. It can take a minute; check spam too.';
+    $('code-in').focus();
+  });
+  $('code-form').addEventListener('submit', async e => {
+    e.preventDefault();
+    const note = $('auth-note'); note.classList.remove('err');
+    $('code-verify').disabled = true;
+    const { error } = await sb.auth.verifyOtp({ email: pendingEmail, token: $('code-in').value.trim(), type: 'email' });
+    $('code-verify').disabled = false;
+    if (error) { note.classList.add('err'); note.textContent = 'That code did not work. Check it, or request a new one.'; return; }
+    $('code-in').value = ''; note.textContent = '';
+  });
+  $('code-back').addEventListener('click', () => {
+    $('code-form').hidden = true; $('email-form').hidden = false; $('ts-box').hidden = false; $('auth-note').textContent = '';
   });
   sb.auth.onAuthStateChange((_event, s) => { session = s; renderAccount(); });
   sb.auth.getSession().then(({ data }) => { session = data.session; renderAccount(); handlePaymentReturn(); });

@@ -1,7 +1,15 @@
-"""Verification of Supabase access tokens (Google sign-in only).
+"""Verification of Supabase access tokens (Google, Microsoft, or email one-time code).
 
-The browser signs in with Google through Supabase Auth and sends the resulting
-access token (a JWT) with each request. This module decides whether to trust it.
+The browser signs in through Supabase Auth and sends the resulting access token
+(a JWT) with each request. This module decides whether to trust it.
+
+Sign-in methods are not equally trustworthy, so they are treated differently:
+  * google  - strongest: Google verifies the address and a Google account is costly.
+  * azure   - personal Microsoft accounts (Outlook/Hotmail/Live). Microsoft's email
+              claim is not guaranteed verified for work/school tenants, so such an
+              account may never take over an existing account by email (see "relink").
+  * email   - one-time code to an inbox. Proves inbox ownership only; inboxes are
+              free to create, so these get the strictest trial limits (see "weak").
 
 Defences, and the attack each one stops:
   * Signature checked against Supabase's published public keys (JWKS), with the
@@ -9,11 +17,10 @@ Defences, and the attack each one stops:
                                              "algorithm confusion" (signing with the
                                              public key as an HMAC secret).
   * Issuer, audience, expiry and a maximum token age are all required.
-  * Provider must be exactly Google       -> anyone can call Supabase's public
-                                             sign-up API with the public anon key; if
-                                             email/password or anonymous sign-ins are
-                                             enabled they could mint endless accounts
-                                             (and endless free trials).
+  * Provider must be on an allow-list      -> anonymous and password sign-ups (and any
+                                             provider we did not review) are refused.
+                                             Passwords are disabled in Supabase; email
+                                             sign-in is one-time-code only.
   * Verified email required, disposable-mail domains refused, and the email is
     normalised                             -> cheap throwaway accounts.
   * JWKS refetches are rate limited       -> random "kid" values cannot be used to
@@ -42,25 +49,39 @@ class AuthError(Exception):
 
 # A small, deliberately incomplete list. Google sign-in already makes throwaway
 # accounts costly; this only catches the most common disposable providers.
+PROVIDERS = {"google", "azure", "email"}
+
 DISPOSABLE_DOMAINS = {
     "mailinator.com", "guerrillamail.com", "guerrillamail.net", "10minutemail.com",
     "tempmail.com", "temp-mail.org", "throwawaymail.com", "yopmail.com", "sharklasers.com",
     "getnada.com", "trashmail.com", "maildrop.cc", "dispostable.com", "fakeinbox.com",
     "mohmal.com", "emailondeck.com", "tempail.com", "mintemail.com", "spamgourmet.com",
+    "tempmailo.com", "burnermail.io", "mailnesia.com", "inboxkitten.com", "temp-mail.io",
+    "tmpmail.org", "tmpmail.net", "moakt.com", "mailcatch.com", "spambox.us", "trbvm.com",
+    "emailfake.com", "fakemail.net", "mytemp.email", "1secmail.com", "dropmail.me",
 }
 
 
+def _blocked_domains() -> set:
+    """Built-in list plus anything in BLOCKED_EMAIL_DOMAINS (comma separated), so a
+    newly abused domain can be blocked from the Vercel dashboard without a deploy."""
+    extra = {d.strip().lower() for d in os.environ.get("BLOCKED_EMAIL_DOMAINS", "").split(",") if d.strip()}
+    return DISPOSABLE_DOMAINS | extra
+
+
 def normalise_email(email: str) -> str:
-    """Canonical form used to recognise the same person: lower-case, and for Gmail
-    ignore dots and +tags (which all deliver to the same mailbox)."""
+    """Canonical form used to recognise the same person: lower-case, "+tag" removed
+    (name+1@x and name+2@x are the same mailbox almost everywhere), and for Gmail
+    dots ignored too."""
     email = (email or "").strip().lower()
     if email.count("@") != 1:
         raise AuthError("bad email")
     local, domain = email.split("@")
     if domain == "googlemail.com":
         domain = "gmail.com"
+    local = local.split("+", 1)[0]
     if domain == "gmail.com":
-        local = local.split("+", 1)[0].replace(".", "")
+        local = local.replace(".", "")
     if not local or not re.fullmatch(r"[a-z0-9.\-_]+\.[a-z]{2,}", domain):
         raise AuthError("bad email")
     return f"{local}@{domain}"
@@ -168,18 +189,28 @@ def verify_token(token: str) -> dict:
         raise AuthError("anonymous users not allowed")
 
     app_meta = claims.get("app_metadata") or {}
-    if app_meta.get("provider") != "google" or list(app_meta.get("providers") or ["google"]) != ["google"]:
+    provider = app_meta.get("provider")
+    providers = app_meta.get("providers", [provider])
+    if (provider not in PROVIDERS or not isinstance(providers, list)
+            or not providers or any(p not in PROVIDERS for p in providers)):
         raise AuthError("sign-in provider not allowed")
+    # A Microsoft identity linked to another account is exactly how an unverified
+    # email claim would be used to take someone else's account over. Refuse the mix.
+    if "azure" in providers and set(providers) != {"azure"}:
+        raise AuthError("microsoft identity linked to another provider")
 
     user_meta = claims.get("user_metadata") or {}
-    if user_meta.get("email_verified") is not True:
+    verified = user_meta.get("email_verified")
+    if provider == "google" and verified is not True:
+        raise AuthError("email not verified")
+    if verified is False:                      # email/azure: a code or Microsoft login proved it
         raise AuthError("email not verified")
 
     email = claims.get("email")
     if not isinstance(email, str):
         raise AuthError("no email")
     email_norm = normalise_email(email)
-    if email_norm.split("@")[1] in DISPOSABLE_DOMAINS:
+    if email_norm.split("@")[1] in _blocked_domains():
         raise AuthError("disposable email domain")
 
     try:
@@ -187,4 +218,9 @@ def verify_token(token: str) -> dict:
     except ValueError as e:
         raise AuthError("bad subject") from e
 
-    return {"user_id": user_id, "email": email.strip(), "email_norm": email_norm}
+    return {
+        "user_id": user_id, "email": email.strip(), "email_norm": email_norm,
+        "provider": provider,
+        "weak": "email" in providers,              # inboxes are free: strictest trial limits
+        "relink": "azure" not in providers,        # may this login adopt an existing same-email account?
+    }

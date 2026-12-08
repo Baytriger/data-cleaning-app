@@ -323,3 +323,163 @@ def test_oversized_upload_rejected_by_server(client):
     big = {"file": (io.BytesIO(b"a,b\n" + b"1,2\n" * 900_000), "big.csv")}
     r = client.post("/run", data=big, headers=H(), content_type="multipart/form-data")
     assert r.status_code == 413
+
+
+# ================================================================= sign-in methods ===
+
+def email_token(email, **over):
+    return token(email, app_metadata={"provider": "email", "providers": ["email"]}, user_metadata={}, **over)
+
+
+def azure_token(email, **over):
+    return token(email, app_metadata={"provider": "azure", "providers": ["azure"]}, user_metadata={}, **over)
+
+
+def run_as(client, tok, ip="10.0.0.1"):
+    return client.post("/run", data=csv_upload(), headers=H(tok), content_type="multipart/form-data",
+                       environ_overrides={"REMOTE_ADDR": ip})
+
+
+def test_email_code_user_gets_one_trial(client):
+    assert run_as(client, email_token("fresh@proton.me")).status_code == 200
+    assert run_as(client, email_token("fresh@proton.me")).status_code == 402
+
+
+def test_second_email_trial_from_same_network_is_denied_but_google_is_unaffected(client):
+    assert run_as(client, email_token("a1@proton.me"), "10.0.0.9").status_code == 200
+    assert run_as(client, email_token("a2@proton.me"), "10.0.0.9").status_code == 402     # strict email cap
+    assert run_as(client, token("g1@gmail.com"), "10.0.0.9").status_code == 200           # Google counted separately
+
+
+def test_global_hourly_brake_on_email_trials(client, monkeypatch):
+    monkeypatch.setenv("MAX_EMAIL_TRIALS_PER_HOUR", "2")
+    codes = [run_as(client, email_token(f"bot{i}@proton.me"), f"10.1.0.{i}").status_code for i in range(4)]
+    assert codes == [200, 200, 402, 402]
+    assert run_as(client, token("human@gmail.com"), "10.1.0.77").status_code == 200       # real users still fine
+
+
+def test_plus_tags_cannot_mint_extra_trials_on_any_provider(client):
+    assert run_as(client, email_token("same+1@proton.me"), "10.2.0.1").status_code == 200
+    assert run_as(client, email_token("same+2@proton.me"), "10.2.0.2").status_code == 402
+    assert balance("same@proton.me") == 0
+
+
+def test_email_login_cannot_get_a_second_trial_for_a_google_address(client):
+    assert run_as(client, token("a.b@gmail.com"), "10.3.0.1").status_code == 200
+    assert run_as(client, email_token("ab+tag@gmail.com"), "10.3.0.2").status_code == 402
+
+
+def test_microsoft_login_works_for_a_new_address(client):
+    assert run_as(client, azure_token("new@outlook.com"), "10.4.0.1").status_code == 200
+
+
+def test_microsoft_login_cannot_take_over_an_existing_account(client):
+    owner = token("victim@outlook.com")                      # e.g. a Google account using an Outlook address
+    assert run_as(client, owner, "10.5.0.1").status_code == 200
+    r = run_as(client, azure_token("victim@outlook.com"), "10.5.0.2")
+    assert r.status_code == 409 and "created another way" in r.get_json()["error"]
+    # and the owner is unaffected
+    assert client.get("/api/me", headers=H(owner)).status_code == 200
+
+
+def test_unlisted_providers_and_linked_microsoft_are_refused(client):
+    for meta in ({"provider": "github", "providers": ["github"]},
+                 {"provider": "email", "providers": ["email", "azure"]},
+                 {"provider": "phone", "providers": ["phone"]}):
+        assert client.get("/api/me", headers=H(token("x@gmail.com", app_metadata=meta))).status_code == 401
+
+
+# =================================================================== dashboards ===
+
+DASH_CSV = ("city,product,qty,amount,when\n"
+            "Lagos,A,1,10,2026-01-03\nLagos,B,2,20,2026-01-20\nAbuja,A,3,30,2026-02-02\n"
+            "Abuja,B,4,40,2026-02-15\nIlorin,A,5,50,2026-03-01\n")
+
+
+def jpost(client, path, tok, body):
+    return client.post(path, json=body, headers=H(tok))
+
+
+def make_paid(client, monkeypatch, email):
+    tok = token(email)
+    _, cap = start_checkout(client, tok, monkeypatch=monkeypatch)
+    paystack_says(monkeypatch)
+    assert post_webhook(client, cap["ref"]).get_json()["outcome"] == "fulfilled"
+    return tok
+
+
+def test_dashboard_endpoints_need_login(client):
+    assert client.post("/api/dashboard", json={"csv": DASH_CSV, "kpis": []}).status_code == 401
+    assert client.post("/api/dashboard/columns", json={"csv": DASH_CSV}).status_code == 401
+
+
+def test_free_trial_users_cannot_use_dashboards_even_after_their_free_run(client):
+    tok = token("trial@gmail.com")
+    assert run_as(client, tok).status_code == 200
+    assert client.get("/api/me", headers=H(tok)).get_json()["dashboards"] is False
+    for path, body in (("/api/dashboard/columns", {"csv": DASH_CSV}),
+                       ("/api/dashboard", {"csv": DASH_CSV, "kpis": [{"kind": "tile", "agg": "count"}]})):
+        r = jpost(client, path, tok, body)
+        assert r.status_code == 402 and r.get_json()["code"] == "paid_required"
+        assert "kpis" not in r.get_json() and "columns" not in r.get_json()
+
+
+def test_a_pending_unpaid_checkout_does_not_unlock_dashboards(client, monkeypatch):
+    tok = token("pending@gmail.com")
+    start_checkout(client, tok, monkeypatch=monkeypatch)
+    assert client.get("/api/me", headers=H(tok)).get_json()["dashboards"] is False
+
+
+def test_any_purchase_unlocks_dashboards_with_correct_numbers(client, monkeypatch):
+    tok = make_paid(client, monkeypatch, "buyer@gmail.com")
+    assert client.get("/api/me", headers=H(tok)).get_json()["dashboards"] is True
+
+    cols = jpost(client, "/api/dashboard/columns", tok, {"csv": DASH_CSV}).get_json()
+    kinds = {c["name"]: c["kind"] for c in cols["columns"]}
+    assert kinds == {"city": "category", "product": "category", "qty": "numeric", "amount": "numeric", "when": "date"}
+    assert cols["suggested"] and cols["rows"] == 5
+
+    kpis = [
+        {"kind": "tile", "agg": "sum", "metric": "amount"},
+        {"kind": "tile", "agg": "mean", "metric": "qty"},
+        {"kind": "tile", "agg": "count", "metric": None},
+        {"kind": "bar", "agg": "sum", "metric": "amount", "by": "city"},
+        {"kind": "line", "agg": "sum", "metric": "amount", "by": "when"},
+    ]
+    r = jpost(client, "/api/dashboard", tok, {"csv": DASH_CSV, "kpis": kpis})
+    assert r.status_code == 200
+    out = r.get_json()["kpis"]
+    assert out[0]["value"] == 150 and out[1]["value"] == 3 and out[2]["value"] == 5
+    assert [(p["label"], p["value"]) for p in out[3]["series"]] == [("Abuja", 70), ("Ilorin", 50), ("Lagos", 30)]
+    assert len(out[4]["series"]) >= 2 and sum(p["value"] for p in out[4]["series"]) == 150
+    assert all(k["how"] for k in out)                       # every KPI explains how it was calculated
+
+
+@pytest.mark.parametrize("kpis", [
+    "not a list", [], [{"kind": "pie", "agg": "sum", "metric": "amount"}],
+    [{"kind": "tile", "agg": "sum", "metric": "city"}],                 # sum of text
+    [{"kind": "tile", "agg": "sum", "metric": "nope"}],                 # unknown column
+    [{"kind": "tile", "agg": "__import__", "metric": "amount"}],        # not on the allow-list
+    [{"kind": "bar", "agg": "sum", "metric": "amount", "by": "amount"}],
+    [{"kind": "line", "agg": "sum", "metric": "amount", "by": "city"}],
+    [{"kind": "tile", "agg": "count"}] * 9,
+    ["x"],
+])
+def test_dashboard_rejects_bad_kpi_definitions(client, monkeypatch, kpis):
+    tok = make_paid(client, monkeypatch, "careful@gmail.com")
+    r = jpost(client, "/api/dashboard", tok, {"csv": DASH_CSV, "kpis": kpis})
+    assert r.status_code == 400 and "Traceback" not in r.get_data(as_text=True)
+
+
+def test_dashboard_rejects_bad_data(client, monkeypatch):
+    tok = make_paid(client, monkeypatch, "data@gmail.com")
+    for csv in ("", None, 5, "a,b\n", "a,b\n" + "1,2\n" * 450):             # MAX_ROWS is 400 in tests
+        assert jpost(client, "/api/dashboard/columns", tok, {"csv": csv}).status_code == 400
+    assert client.post("/api/dashboard", data="junk", headers=H(tok)).status_code == 400
+
+
+def test_dashboard_demo_is_public_and_uses_only_sample_data(client):
+    r = client.get("/api/dashboard/demo")
+    j = r.get_json()
+    assert r.status_code == 200 and j["demo"] is True and j["rows"] > 100
+    assert any(k["kind"] == "bar" for k in j["kpis"]) and any(k["kind"] == "line" for k in j["kpis"])
