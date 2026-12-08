@@ -19,7 +19,7 @@ steps in order, test with Paystack **test** keys first, and only then go live.
 5. Paying goes through Paystack. Credits are added only after the server has asked
    Paystack directly to confirm the payment. Prices are set on the server.
 
-Dashboards (pick KPIs, get tiles and charts with a note on how each was calculated) are
+Dashboards (single numbers with optional change vs the previous month, bar, pie/donut, trend, histogram and scatter charts, plus row filters, each with a note on how it was calculated) are
 **included with any purchased pack**. The server checks for a paid order before it returns
 anything; free-trial users see an example built from the sample data instead.
 

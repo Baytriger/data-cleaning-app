@@ -166,7 +166,10 @@ def dashboard_build():
     if df is None:
         return body
     try:
-        return jsonify({"kpis": dashboard.compute(df, body.get("kpis")), "rows": len(df)})
+        kinds = {c["name"]: c["kind"] for c in dashboard.profile(df)}      # judged on the full data
+        shown = dashboard.apply_filters(df, body.get("filters"), kinds)
+        return jsonify({"kpis": dashboard.compute(shown, body.get("kpis"), kinds),
+                        "rows": len(shown), "total_rows": len(df)})
     except dashboard.DashboardError as e:
         return _error(400, str(e))
     except Exception:

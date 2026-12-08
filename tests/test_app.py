@@ -462,7 +462,7 @@ def test_any_purchase_unlocks_dashboards_with_correct_numbers(client, monkeypatc
     [{"kind": "tile", "agg": "__import__", "metric": "amount"}],        # not on the allow-list
     [{"kind": "bar", "agg": "sum", "metric": "amount", "by": "amount"}],
     [{"kind": "line", "agg": "sum", "metric": "amount", "by": "city"}],
-    [{"kind": "tile", "agg": "count"}] * 9,
+    [{"kind": "tile", "agg": "count"}] * 11,
     ["x"],
 ])
 def test_dashboard_rejects_bad_kpi_definitions(client, monkeypatch, kpis):
@@ -483,3 +483,86 @@ def test_dashboard_demo_is_public_and_uses_only_sample_data(client):
     j = r.get_json()
     assert r.status_code == 200 and j["demo"] is True and j["rows"] > 100
     assert any(k["kind"] == "bar" for k in j["kpis"]) and any(k["kind"] == "line" for k in j["kpis"])
+
+
+# ----------------------------------------------------- more charts and filters ---
+
+BIG_CSV = ("city,product,qty,amount,when\n"
+           + "".join(f"{c},{p},{q},{a},{d}\n" for c, p, q, a, d in [
+               ("Lagos", "A", 1, 10, "2026-01-03"), ("Lagos", "B", 2, 25, "2026-01-20"),
+               ("Abuja", "A", 3, 30, "2026-02-02"), ("Abuja", "B", 4, 41, "2026-02-15"),
+               ("Ilorin", "A", 5, 52, "2026-03-01"), ("Ilorin", "C", 6, 60, "2026-03-09"),
+               ("Kano", "C", 7, 71, "2026-03-20"), ("Kano", "A", 8, 79, "2026-03-28")]))
+
+
+def build(client, tok, kpis, filters=None):
+    return jpost(client, "/api/dashboard", tok, {"csv": BIG_CSV, "kpis": kpis, **({"filters": filters} if filters else {})})
+
+
+def test_pie_histogram_scatter_and_period_change(client, monkeypatch):
+    tok = make_paid(client, monkeypatch, "charts@gmail.com")
+    r = build(client, tok, [
+        {"kind": "pie", "agg": "sum", "metric": "amount", "by": "city"},
+        {"kind": "hist", "metric": "amount"},
+        {"kind": "scatter", "metric": "amount", "by": "qty"},
+        {"kind": "tile", "agg": "sum", "metric": "amount", "by": "when", "compare": True},
+    ])
+    assert r.status_code == 200, r.get_data(as_text=True)
+    pie, hist, sc, tile = r.get_json()["kpis"]
+    assert abs(sum(p["pct"] for p in pie["series"]) - 100) < 0.3
+    assert pie["series"][0]["label"] == "Kano" or pie["series"][0]["label"] == "Ilorin"
+    assert sum(b["value"] for b in hist["series"]) == 8 and len(hist["series"]) == 10
+    assert len(sc["points"]) == 8 and sc["value"] > 0.99                     # amount rises with qty
+    # latest month is 2026-03 (52+60+71+79 = 262) vs 2026-02 (30+41 = 71)
+    assert (tile["value"], tile["previous"], tile["period"]) == (262, 71, "2026-03")
+    assert tile["change_pct"] == round((262 - 71) / 71 * 100, 1)
+
+
+def test_filters_narrow_every_chart_and_report_row_counts(client, monkeypatch):
+    tok = make_paid(client, monkeypatch, "filt@gmail.com")
+    r = build(client, tok, [{"kind": "tile", "agg": "count"}, {"kind": "tile", "agg": "sum", "metric": "amount"}],
+              [{"col": "city", "in": ["Lagos", "Abuja"]}, {"col": "qty", "min": 2}, {"col": "when", "to": "2026-02-10"}])
+    j = r.get_json()
+    assert r.status_code == 200 and (j["rows"], j["total_rows"]) == (2, 8)       # Lagos B and Abuja A
+    assert [k["value"] for k in j["kpis"]] == [2, 55]
+
+
+@pytest.mark.parametrize("filters", [
+    [{"col": "nope", "in": ["x"]}], [{"col": "city", "in": []}], [{"col": "city", "in": [1]}],
+    [{"col": "city", "in": ["Nowhere"]}],                                        # matches nothing
+    [{"col": "qty", "min": "abc"}], [{"col": "qty", "min": 1e999}],
+    [{"col": "when", "from": "not a date"}], "bad", [{"col": "city", "in": ["Lagos"]}] * 6, [5],
+])
+def test_bad_filters_are_rejected_cleanly(client, monkeypatch, filters):
+    tok = make_paid(client, monkeypatch, "badf@gmail.com")
+    r = build(client, tok, [{"kind": "tile", "agg": "count"}], filters)
+    assert r.status_code == 400 and "Traceback" not in r.get_data(as_text=True)
+
+
+@pytest.mark.parametrize("kpi", [
+    {"kind": "pie", "agg": "mean", "metric": "amount", "by": "city"},              # shares need sum/count
+    {"kind": "pie", "agg": "sum", "metric": "amount", "by": "amount"},
+    {"kind": "hist", "metric": "city"}, {"kind": "hist"},
+    {"kind": "scatter", "metric": "amount", "by": "city"}, {"kind": "scatter", "metric": "amount"},
+    {"kind": "tile", "agg": "sum", "metric": "amount", "by": "city", "compare": True},   # compare needs a date
+])
+def test_bad_new_kpi_definitions_rejected(client, monkeypatch, kpi):
+    tok = make_paid(client, monkeypatch, "badk@gmail.com")
+    assert build(client, tok, [kpi]).status_code == 400
+
+
+def test_pie_groups_small_slices_into_other_and_refuses_negative_totals(client, monkeypatch):
+    tok = make_paid(client, monkeypatch, "pie@gmail.com")
+    rows = "".join(f"g{i},{10 - i % 3}\n" for i in range(10))
+    r = jpost(client, "/api/dashboard", tok, {"csv": "grp,val\n" + rows,
+              "kpis": [{"kind": "pie", "agg": "sum", "metric": "val", "by": "grp"}]})
+    labels = [p["label"] for p in r.get_json()["kpis"][0]["series"]]
+    assert r.status_code == 200 and len(labels) == 7 and labels[-1] == "Other"
+    neg = jpost(client, "/api/dashboard", tok, {"csv": "grp,val\na,-5\nb,-6\nc,2\n",
+                "kpis": [{"kind": "pie", "agg": "sum", "metric": "val", "by": "grp"}]})
+    assert neg.status_code == 400
+
+
+def test_filters_and_new_charts_are_still_paid_only(client):
+    tok = token("free@gmail.com")
+    assert jpost(client, "/api/dashboard", tok, {"csv": BIG_CSV, "kpis": [{"kind": "hist", "metric": "amount"}]}).status_code == 402

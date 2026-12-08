@@ -276,6 +276,9 @@ tr.anom td { background: #fffbf2; color: #9a6500; }
 .dash-actions .dl-btn { flex: 0 0 auto; padding: 8px 14px; }
 .dash-note { font-size: 11px; color: #999; margin: .4rem 0; }
 .dash-sample { opacity: .96; }
+.kpi-row input[type=date], .kpi-row input[type=number] { padding: 5px 7px; border: 1px solid #cfcec9; border-radius: 4px; font: 12px "IBM Plex Sans", sans-serif; width: 130px; }
+.kpi-row select[multiple] { min-width: 150px; max-width: 220px; }
+.kpi-row label { font-size: 12px; color: #555; display: inline-flex; gap: 4px; align-items: center; }
 @media print {
   body.print-dash * { visibility: hidden; }
   body.print-dash #dash-out, body.print-dash #dash-out * { visibility: visible; }
@@ -506,6 +509,10 @@ tr.anom td { background: #fffbf2; color: #9a6500; }
         </div>
       </div>
       <div id="dash-builder" hidden>
+        <div class="dash-note" style="margin-bottom:.4rem">Filter rows (optional). Filters apply to every chart.</div>
+        <div id="filter-rows"></div>
+        <div class="dash-actions" style="margin-top:.3rem"><button class="dl-btn" id="filter-add" type="button">+ Add filter</button></div>
+        <div class="dash-note" style="margin-bottom:.4rem">KPIs</div>
         <div id="kpi-rows"></div>
         <div class="dash-actions">
           <button class="dl-btn" id="kpi-add" type="button">+ Add KPI</button>
@@ -895,15 +902,27 @@ async function handlePaymentReturn() {
 /* ---------------------------------------------------------------- dashboard --- */
 const AGG_LABELS = { sum: 'Sum', mean: 'Average', median: 'Median', min: 'Minimum', max: 'Maximum', count: 'Count', nunique: 'Distinct count' };
 const NUM_AGGS = ['sum', 'mean', 'median', 'min', 'max'];
-let kpiDefs = [], lastDash = null, dashDoneCsv = null, dashDoneOn = null;
+let kpiDefs = [], filterDefs = [], lastDash = null, dashDoneCsv = null, dashDoneOn = null;
 
 const fmt = v => v === null || v === undefined ? '–' : Number(v).toLocaleString(undefined, { maximumFractionDigits: 2 });
 
+const PALETTE = ['#1a1a1a', '#4a6fa5', '#c8553d', '#6a994e', '#b08d2f', '#7b5ea7', '#9aa0a6'];
+const CARD = 'flex:1 1 320px;padding:12px 14px;border:1px solid #e3e2dd;border-radius:4px;background:#fff';
+const HOW = `font:11px/1.5 'IBM Plex Sans',sans-serif;color:#999;margin-top:6px`;
+const TTL = `font:500 12px 'IBM Plex Sans',sans-serif;color:#1a1a1a;margin-bottom:6px`;
+
 function tileHtml(k) {
+  let chg = '';
+  if (k.change_pct !== undefined && k.change_pct !== null) {
+    const up = k.change_pct >= 0;
+    chg = `<div style="font:500 12px 'IBM Plex Mono',monospace;color:${up ? '#2d6a4f' : '#b3261e'};margin-top:4px">${up ? '&#9650;' : '&#9660;'} ${esc(Math.abs(k.change_pct))}% vs ${esc(k.previous_period)}</div>`;
+  } else if (k.period) {
+    chg = `<div style="font:12px 'IBM Plex Mono',monospace;color:#777;margin-top:4px">no change figure (previous month has no data)</div>`;
+  }
   return `<div style="flex:1 1 150px;min-width:140px;padding:12px 14px;border:1px solid #e3e2dd;border-radius:4px;background:#fff">
-    <div style="font:500 11px 'IBM Plex Sans',sans-serif;color:#777">${esc(k.title)}</div>
-    <div style="font:500 24px 'IBM Plex Mono',monospace;color:#1a1a1a;margin-top:4px">${esc(fmt(k.value))}</div>
-    <div style="font:11px/1.5 'IBM Plex Sans',sans-serif;color:#999;margin-top:6px">${esc(k.how)}</div></div>`;
+    <div style="font:500 11px 'IBM Plex Sans',sans-serif;color:#777">${esc(k.title)}${k.period ? ' &middot; ' + esc(k.period) : ''}</div>
+    <div style="font:500 24px 'IBM Plex Mono',monospace;color:#1a1a1a;margin-top:4px">${esc(fmt(k.value))}</div>${chg}
+    <div style="${HOW}">${esc(k.how)}</div></div>`;
 }
 
 function barHtml(k) {
@@ -912,30 +931,73 @@ function barHtml(k) {
       <div style="width:110px;flex:none;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#444" title="${esc(p.label)}">${esc(p.label)}</div>
       <div style="flex:1;background:#f2f1ed;border-radius:2px"><div style="height:14px;width:${Math.max(1, Math.abs(p.value || 0) / max * 100).toFixed(1)}%;background:#1a1a1a;border-radius:2px"></div></div>
       <div style="width:70px;flex:none;text-align:right;font-family:'IBM Plex Mono',monospace;color:#1a1a1a">${esc(fmt(p.value))}</div></div>`).join('');
-  return `<div style="flex:1 1 320px;padding:12px 14px;border:1px solid #e3e2dd;border-radius:4px;background:#fff">
-    <div style="font:500 12px 'IBM Plex Sans',sans-serif;color:#1a1a1a;margin-bottom:6px">${esc(k.title)}</div>${rows}
-    <div style="font:11px/1.5 'IBM Plex Sans',sans-serif;color:#999;margin-top:6px">${esc(k.how)}</div></div>`;
+  return `<div style="${CARD}"><div style="${TTL}">${esc(k.title)}</div>${rows}<div style="${HOW}">${esc(k.how)}</div></div>`;
+}
+
+function pieHtml(k) {
+  const R = 60, r = 36, C = 70;
+  let a0 = -Math.PI / 2, arcs = '';
+  k.series.forEach((p, i) => {
+    const frac = p.pct / 100, a1 = a0 + Math.min(frac, 0.9999) * 2 * Math.PI;
+    const pt = (rad, a) => (C + rad * Math.cos(a)).toFixed(2) + ' ' + (C + rad * Math.sin(a)).toFixed(2);
+    const large = a1 - a0 > Math.PI ? 1 : 0;
+    const col = p.label === 'Other' ? PALETTE[6] : PALETTE[i % 6];
+    arcs += `<path d="M ${pt(R, a0)} A ${R} ${R} 0 ${large} 1 ${pt(R, a1)} L ${pt(r, a1)} A ${r} ${r} 0 ${large} 0 ${pt(r, a0)} Z" fill="${col}" stroke="#fff" stroke-width="1"/>`;
+    a0 = a1;
+  });
+  const legend = k.series.map((p, i) => `<div style="display:flex;gap:6px;align-items:center;margin:3px 0;font:12px 'IBM Plex Sans',sans-serif;color:#444">
+      <span style="width:10px;height:10px;border-radius:2px;background:${p.label === 'Other' ? PALETTE[6] : PALETTE[i % 6]};flex:none"></span>
+      <span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(p.label)}</span>
+      <span style="font-family:'IBM Plex Mono',monospace;color:#1a1a1a">${esc(p.pct)}%</span></div>`).join('');
+  return `<div style="${CARD}"><div style="${TTL}">${esc(k.title)}</div>
+    <div style="display:flex;gap:14px;align-items:center;flex-wrap:wrap">
+      <svg viewBox="0 0 140 140" width="140" height="140" role="img" aria-label="${esc(k.title)}">${arcs}</svg>
+      <div style="flex:1;min-width:150px">${legend}</div></div><div style="${HOW}">${esc(k.how)}</div></div>`;
 }
 
 function lineHtml(k) {
   const pts = k.series.filter(p => p.value !== null);
   const W = 520, H = 150, P = 6;
-  if (pts.length < 2) return `<div style="flex:1 1 320px;padding:12px 14px;border:1px solid #e3e2dd;border-radius:4px;background:#fff;font:12px 'IBM Plex Sans',sans-serif">${esc(k.title)}: not enough dates to draw a trend.</div>`;
+  if (pts.length < 2) return `<div style="${CARD};font:12px 'IBM Plex Sans',sans-serif">${esc(k.title)}: not enough dates to draw a trend.</div>`;
   const vals = pts.map(p => p.value), lo = Math.min(0, ...vals), hi = Math.max(...vals);
   const span = (hi - lo) || 1;
   const xy = pts.map((p, i) => [P + i * (W - 2 * P) / (pts.length - 1), H - P - (p.value - lo) / span * (H - 2 * P)]);
   const d = xy.map((c, i) => (i ? 'L' : 'M') + c[0].toFixed(1) + ' ' + c[1].toFixed(1)).join(' ');
-  return `<div style="flex:1 1 320px;padding:12px 14px;border:1px solid #e3e2dd;border-radius:4px;background:#fff">
-    <div style="font:500 12px 'IBM Plex Sans',sans-serif;color:#1a1a1a;margin-bottom:6px">${esc(k.title)}</div>
+  return `<div style="${CARD}"><div style="${TTL}">${esc(k.title)}</div>
     <svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="${esc(k.title)}"><line x1="${P}" y1="${H - P}" x2="${W - P}" y2="${H - P}" stroke="#e3e2dd"/>
       <path d="${d}" fill="none" stroke="#1a1a1a" stroke-width="2"/></svg>
     <div style="display:flex;justify-content:space-between;font:11px 'IBM Plex Mono',monospace;color:#777"><span>${esc(pts[0].label)}</span><span>peak ${esc(fmt(hi))}</span><span>${esc(pts[pts.length - 1].label)}</span></div>
-    <div style="font:11px/1.5 'IBM Plex Sans',sans-serif;color:#999;margin-top:6px">${esc(k.how)}</div></div>`;
+    <div style="${HOW}">${esc(k.how)}</div></div>`;
+}
+
+function histHtml(k) {
+  const W = 520, H = 130, n = k.series.length, bw = W / n, max = Math.max(...k.series.map(p => p.value), 1);
+  const bars = k.series.map((p, i) => {
+    const h = p.value / max * (H - 4);
+    return `<rect x="${(i * bw + 1).toFixed(1)}" y="${(H - h).toFixed(1)}" width="${(bw - 2).toFixed(1)}" height="${Math.max(h, p.value ? 1 : 0).toFixed(1)}" fill="#1a1a1a"><title>${esc(p.label)}: ${esc(p.value)} rows</title></rect>`;
+  }).join('');
+  return `<div style="${CARD}"><div style="${TTL}">${esc(k.title)}</div>
+    <svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="${esc(k.title)}"><line x1="0" y1="${H}" x2="${W}" y2="${H}" stroke="#e3e2dd"/>${bars}</svg>
+    <div style="display:flex;justify-content:space-between;font:11px 'IBM Plex Mono',monospace;color:#777"><span>${esc(k.series[0].label.split(' to ')[0])}</span><span>tallest bar: ${esc(max)} rows</span><span>${esc(k.series[n - 1].label.split(' to ')[1])}</span></div>
+    <div style="${HOW}">${esc(k.how)}</div></div>`;
+}
+
+function scatterHtml(k) {
+  const W = 520, H = 220, P = 10;
+  const xs = k.points.map(p => p.x), ys = k.points.map(p => p.y);
+  const x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
+  const sx = v => P + (v - x0) / ((x1 - x0) || 1) * (W - 2 * P), sy = v => H - P - (v - y0) / ((y1 - y0) || 1) * (H - 2 * P);
+  const dots = k.points.map(p => `<circle cx="${sx(p.x).toFixed(1)}" cy="${sy(p.y).toFixed(1)}" r="3" fill="#1a1a1a" fill-opacity=".55"/>`).join('');
+  return `<div style="${CARD}"><div style="${TTL}">${esc(k.title)}</div>
+    <svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="${esc(k.title)}"><rect x="0" y="0" width="${W}" height="${H}" fill="#faf9f6" stroke="#e3e2dd"/>${dots}</svg>
+    <div style="display:flex;justify-content:space-between;font:11px 'IBM Plex Mono',monospace;color:#777"><span>${esc(fmt(x0))}</span><span>left to right: ${esc(k.by)}</span><span>${esc(fmt(x1))}</span></div>
+    <div style="${HOW}">${esc(k.how)}</div></div>`;
 }
 
 function dashboardHtml(kpis) {
   const tiles = kpis.filter(k => k.kind === 'tile').map(tileHtml).join('');
-  const charts = kpis.filter(k => k.kind !== 'tile').map(k => k.kind === 'bar' ? barHtml(k) : lineHtml(k)).join('');
+  const draw = { bar: barHtml, pie: pieHtml, line: lineHtml, hist: histHtml, scatter: scatterHtml };
+  const charts = kpis.filter(k => k.kind !== 'tile').map(k => draw[k.kind](k)).join('');
   return `<div style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:10px">${tiles}</div><div style="display:flex;gap:10px;flex-wrap:wrap">${charts}</div>`;
 }
 
@@ -948,37 +1010,114 @@ function showDashboard(kpis, demo) {
 function opt(value, label, sel) {
   const o = document.createElement('option'); o.value = value; o.textContent = label; if (sel) o.selected = true; return o;
 }
+function sel(...opts) { const e = document.createElement('select'); opts.forEach(o => e.appendChild(o)); return e; }
+function numInput(ph, val, cb) {
+  const e = document.createElement('input'); e.type = 'number'; e.step = 'any'; e.placeholder = ph; if (val != null) e.value = val;
+  e.addEventListener('change', () => cb(e.value === '' ? null : Number(e.value))); return e;
+}
+function dateInput(val, cb) {
+  const e = document.createElement('input'); e.type = 'date'; if (val) e.value = val;
+  e.addEventListener('change', () => cb(e.value || null)); return e;
+}
+function lbl(text) { const l = document.createElement('span'); l.textContent = text; l.style.cssText = 'font-size:12px;color:#777'; return l; }
+
+const KIND_LABELS = [['tile', 'Single number'], ['bar', 'Bar chart'], ['pie', 'Pie / donut (shares)'],
+                     ['line', 'Trend over time'], ['hist', 'Histogram (spread)'], ['scatter', 'Scatter (two numbers)']];
 
 function renderKpiRows() {
   const box = $('kpi-rows'); box.textContent = '';
   const cols = dashCols || [];
-  const nums = cols.filter(c => c.kind === 'numeric'), cats = cols.filter(c => c.kind === 'category' || c.kind === 'text'), dates = cols.filter(c => c.kind === 'date');
+  const nums = cols.filter(c => c.kind === 'numeric'), cats = cols.filter(c => c.kind === 'category' || c.kind === 'text'),
+        dates = cols.filter(c => c.kind === 'date');
+  const firstOf = l => (l[0] ? l[0].name : null);
   kpiDefs.forEach((k, i) => {
     const row = document.createElement('div'); row.className = 'kpi-row';
-    const kind = document.createElement('select');
-    [['tile', 'Single number'], ['bar', 'Bar chart'], ['line', 'Trend over time']].forEach(([v, l]) => kind.appendChild(opt(v, l, k.kind === v)));
-    const agg = document.createElement('select');
-    const metric = document.createElement('select');
-    const by = document.createElement('select');
-    const fill = () => {
-      agg.textContent = ''; metric.textContent = ''; by.textContent = '';
-      const aggs = [...NUM_AGGS, 'count', 'nunique'];
-      aggs.forEach(a => agg.appendChild(opt(a, AGG_LABELS[a], k.agg === a)));
-      metric.appendChild(opt('', k.agg === 'count' || !k.agg ? '(rows)' : '(choose column)', k.metric == null));
-      cols.forEach(c => metric.appendChild(opt(c.name, c.name, k.metric === c.name)));
-      by.hidden = k.kind === 'tile';
-      if (k.kind !== 'tile') (k.kind === 'bar' ? cats : dates).forEach(c => by.appendChild(opt(c.name, 'by ' + c.name, k.by === c.name)));
+    const draw = () => {
+      row.textContent = '';
+      const kind = sel(...KIND_LABELS.map(([v, l]) => opt(v, l, k.kind === v)));
+      kind.addEventListener('change', () => {
+        k.kind = kind.value; delete k.compare;
+        k.by = k.kind === 'bar' || k.kind === 'pie' ? firstOf(cats) : k.kind === 'line' ? firstOf(dates) : k.kind === 'scatter' ? firstOf(nums) : null;
+        if (k.kind === 'hist' || k.kind === 'scatter') { k.agg = null; k.metric = firstOf(nums); }
+        else if (!k.agg) k.agg = 'count';
+        if (k.kind === 'pie' && !['sum', 'count', 'nunique'].includes(k.agg)) k.agg = 'count';
+        draw();
+      });
+      row.appendChild(kind);
+      const hasAgg = !['hist', 'scatter'].includes(k.kind);
+      if (hasAgg) {
+        const aggs = k.kind === 'pie' ? ['sum', 'count', 'nunique'] : [...NUM_AGGS, 'count', 'nunique'];
+        const agg = sel(...aggs.map(a => opt(a, AGG_LABELS[a], k.agg === a)));
+        agg.addEventListener('change', () => { k.agg = agg.value; });
+        row.appendChild(agg);
+      }
+      const metric = sel(opt('', hasAgg ? '(rows)' : '(choose column)', k.metric == null),
+        ...((hasAgg ? cols : nums).map(c => opt(c.name, k.kind === 'scatter' ? 'up: ' + c.name : c.name, k.metric === c.name))));
+      metric.addEventListener('change', () => { k.metric = metric.value || null; });
+      row.appendChild(metric);
+      if (k.kind === 'bar' || k.kind === 'pie' || k.kind === 'line' || k.kind === 'scatter') {
+        const pool = k.kind === 'line' ? dates : k.kind === 'scatter' ? nums : cats;
+        const by = sel(...pool.map(c => opt(c.name, (k.kind === 'scatter' ? 'across: ' : 'by ') + c.name, k.by === c.name)));
+        by.addEventListener('change', () => { k.by = by.value || null; });
+        row.appendChild(by);
+      }
+      if (k.kind === 'tile' && dates.length) {
+        const wrap = document.createElement('label');
+        const cb = document.createElement('input'); cb.type = 'checkbox'; cb.checked = !!k.compare;
+        wrap.append(cb, document.createTextNode('vs previous month'));
+        const by = sel(...dates.map(c => opt(c.name, 'using ' + c.name, k.by === c.name)));
+        by.hidden = !k.compare;
+        cb.addEventListener('change', () => { k.compare = cb.checked; k.by = cb.checked ? by.value : null; by.hidden = !cb.checked; });
+        by.addEventListener('change', () => { k.by = by.value; });
+        row.append(wrap, by);
+      }
+      const rm = document.createElement('button'); rm.type = 'button'; rm.className = 'link-btn x'; rm.textContent = 'Remove';
+      rm.addEventListener('click', () => { kpiDefs.splice(i, 1); renderKpiRows(); });
+      row.appendChild(rm);
     };
-    fill();
-    kind.addEventListener('change', () => { k.kind = kind.value; k.by = null; if (k.kind !== 'tile') { const l = k.kind === 'bar' ? cats : dates; k.by = l[0] ? l[0].name : null; } fill(); });
-    agg.addEventListener('change', () => { k.agg = agg.value; });
-    metric.addEventListener('change', () => { k.metric = metric.value || null; });
-    by.addEventListener('change', () => { k.by = by.value || null; });
-    const rm = document.createElement('button'); rm.type = 'button'; rm.className = 'link-btn x'; rm.textContent = 'Remove';
-    rm.addEventListener('click', () => { kpiDefs.splice(i, 1); renderKpiRows(); });
-    row.append(kind, agg, metric, by, rm);
-    box.appendChild(row);
+    draw(); box.appendChild(row);
   });
+}
+
+function renderFilterRows() {
+  const box = $('filter-rows'); box.textContent = '';
+  const cols = dashCols || [];
+  filterDefs.forEach((f, i) => {
+    const row = document.createElement('div'); row.className = 'kpi-row';
+    const info = () => cols.find(c => c.name === f.col);
+    const draw = () => {
+      row.textContent = '';
+      const col = sel(...cols.filter(c => c.kind !== 'text').map(c => opt(c.name, c.name, f.col === c.name)));
+      col.addEventListener('change', () => { Object.keys(f).forEach(x => delete f[x]); f.col = col.value; draw(); });
+      row.appendChild(col);
+      const c = info();
+      if (c && c.kind === 'category') {
+        const m = document.createElement('select'); m.multiple = true; m.size = Math.min(4, c.values.length);
+        c.values.forEach(v => m.appendChild(opt(v, v, (f.in || []).includes(v))));
+        m.addEventListener('change', () => { f.in = [...m.selectedOptions].map(o => o.value); });
+        row.append(m, lbl('hold Ctrl/Cmd to pick several'));
+      } else if (c && c.kind === 'numeric') {
+        row.append(lbl('from'), numInput(c.min, f.min, v => { f.min = v; }), lbl('to'), numInput(c.max, f.max, v => { f.max = v; }));
+      } else if (c && c.kind === 'date') {
+        row.append(lbl('from'), dateInput(f.from, v => { f.from = v; }), lbl('to'), dateInput(f.to, v => { f.to = v; }));
+      }
+      const rm = document.createElement('button'); rm.type = 'button'; rm.className = 'link-btn x'; rm.textContent = 'Remove';
+      rm.addEventListener('click', () => { filterDefs.splice(i, 1); renderFilterRows(); });
+      row.appendChild(rm);
+    };
+    draw(); box.appendChild(row);
+  });
+}
+
+function cleanFilters() {
+  // Drop empty filters so a half-filled row does not break the build.
+  return filterDefs.map(f => {
+    const c = (dashCols || []).find(x => x.name === f.col); if (!c) return null;
+    if (c.kind === 'category') return f.in && f.in.length ? { col: f.col, in: f.in } : null;
+    const lo = c.kind === 'date' ? f.from : f.min, hi = c.kind === 'date' ? f.to : f.max;
+    if (lo == null && hi == null) return null;
+    return c.kind === 'date' ? { col: f.col, from: lo, to: hi } : { col: f.col, min: lo, max: hi };
+  }).filter(Boolean);
 }
 
 async function buildDashboard() {
@@ -986,10 +1125,13 @@ async function buildDashboard() {
   $('dash-build').disabled = true;
   const { res, j } = await api('/api/dashboard', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ csv: lastCleanCsv, kpis: kpiDefs }),
+    body: JSON.stringify({ csv: lastCleanCsv, kpis: kpiDefs, filters: cleanFilters() }),
   });
   $('dash-build').disabled = false;
-  if (res.ok) { note.textContent = ''; showDashboard(j.kpis, false); return; }
+  if (res.ok) {
+    note.textContent = j.rows < j.total_rows ? `Showing ${j.rows.toLocaleString()} of ${j.total_rows.toLocaleString()} rows (filters applied).` : '';
+    showDashboard(j.kpis, false); return;
+  }
   note.classList.add('err'); note.textContent = (j && j.error) || 'Could not build the dashboard.';
 }
 
@@ -1010,9 +1152,9 @@ async function setupDashboard() {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ csv: lastCleanCsv }),
   });
   if (!res.ok) { note.classList.add('err'); note.textContent = (j && j.error) || 'Could not prepare the dashboard.'; return; }
-  dashCols = j.columns; kpiDefs = j.suggested;
+  dashCols = j.columns; kpiDefs = j.suggested; filterDefs = [];
   $('dash-builder').hidden = false;
-  renderKpiRows();
+  renderKpiRows(); renderFilterRows();
   buildDashboard();
 }
 
@@ -1025,10 +1167,15 @@ function dashboardFile() {
 
 function initDashboardUi() {
   $('kpi-add').addEventListener('click', () => {
-    if (kpiDefs.length >= 8) { $('dash-note').textContent = 'You can add up to 8 KPIs.'; return; }
+    if (kpiDefs.length >= 10) { $('dash-note').textContent = 'You can add up to 10 KPIs.'; return; }
     kpiDefs.push({ kind: 'tile', agg: 'count', metric: null, by: null }); renderKpiRows();
   });
   $('dash-build').addEventListener('click', buildDashboard);
+  $('filter-add').addEventListener('click', () => {
+    if (filterDefs.length >= 5) { $('dash-note').textContent = 'You can add up to 5 filters.'; return; }
+    const c = (dashCols || []).find(x => x.kind !== 'text'); if (!c) return;
+    filterDefs.push({ col: c.name }); renderFilterRows();
+  });
   $('dash-buy').addEventListener('click', () => { if (session) { openBuy(); $('account-card').scrollIntoView({ behavior: 'smooth' }); } });
   $('dash-save').addEventListener('click', () => {
     if (!lastDash) return;
